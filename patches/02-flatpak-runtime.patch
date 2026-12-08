@@ -1,5 +1,5 @@
 diff --git a/electron/src/managed/backends/linux.ts b/electron/src/managed/backends/linux.ts
-index 1fb84bc1..adcaa4d7 100644
+index 1fb84bc..adcaa4d 100644
 --- a/electron/src/managed/backends/linux.ts
 +++ b/electron/src/managed/backends/linux.ts
 @@ -24,18 +24,32 @@ import {APPLOCK_OVERRIDE_KEY, LINUX_MANAGED_CONFIG_PATH} from '../constants';
@@ -43,38 +43,30 @@ index 1fb84bc1..adcaa4d7 100644
    }
 +  return false;
  }
+diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.test.main.ts
+index b9f746b..3e9143e 100644
+--- a/electron/src/menu/system.test.main.ts
++++ b/electron/src/menu/system.test.main.ts
+@@ -108,6 +108,9 @@ describe('system menu shortcuts', () => {
+       assert.ok(actualAccelerators.includes('Ctrl+,'));
+       assert.ok(actualAccelerators.includes('Ctrl+Alt+M'));
+       assert.ok(actualAccelerators.includes('F11'));
++      const linuxSubmenu = buildMenu.firstCall.args[0][0].submenu;
++      assert.ok(Array.isArray(linuxSubmenu));
++      assert.strictEqual(linuxSubmenu.length, process.env.FLATPAK_ID ? 8 : 9);
+       return;
+     }
+     assert.strictEqual(actualAccelerators.includes('Ctrl+Q'), false);
 diff --git a/electron/src/menu/system.ts b/electron/src/menu/system.ts
-index 67554fd8..e5f4c976 100644
+index 1686290..8a1544d 100644
 --- a/electron/src/menu/system.ts
 +++ b/electron/src/menu/system.ts
-@@ -413,16 +413,20 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
+@@ -423,7 +423,7 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
      const linuxTemplate: MenuItemConstructorOptions = {
        label: `&${config.name}`,
        submenu: [
--        {
--          checked: settings.restore(SettingsType.AUTO_LAUNCH, false),
--          click: () => {
--            const shouldAutoLaunch = !settings.restore(SettingsType.AUTO_LAUNCH);
--            settings.save(SettingsType.AUTO_LAUNCH, shouldAutoLaunch);
--            return shouldAutoLaunch ? launcher.enable() : launcher.disable();
--          },
--          label: locale.getText('menuStartup'),
--          type: 'checkbox',
--        },
-+        ...(process.env.FLATPAK_ID
-+          ? []
-+          : [
-+              {
-+                checked: settings.restore(SettingsType.AUTO_LAUNCH, false),
-+                click: () => {
-+                  const shouldAutoLaunch = !settings.restore(SettingsType.AUTO_LAUNCH);
-+                  settings.save(SettingsType.AUTO_LAUNCH, shouldAutoLaunch);
-+                  return shouldAutoLaunch ? launcher.enable() : launcher.disable();
-+                },
-+                label: locale.getText('menuStartup'),
-+                type: 'checkbox',
-+              },
-+            ]),
+-        linuxAutoLaunchTemplate,
++        ...(process.env.FLATPAK_ID ? [] : [linuxAutoLaunchTemplate]),
          {
            checked: settings.restore(SettingsType.START_HIDDEN, false),
            click: () => {
