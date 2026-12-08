@@ -1,21 +1,5 @@
-diff --git a/electron/src/menu/system.ts b/electron/src/menu/system.ts
-index c73d451..3abbcfd 100644
---- a/electron/src/menu/system.ts
-+++ b/electron/src/menu/system.ts
-@@ -371,7 +371,10 @@ const win32Template: MenuItemConstructorOptions = {
- const linuxTemplate: MenuItemConstructorOptions = {
-   label: `&${config.name}`,
-   submenu: [
--    toggleAutoLaunchTemplate,
-+    // Flatpak cannot write the host autostart directory. The app can still be
-+    // started hidden with `flatpak run <app-id> --hidden` from the desktop's
-+    // own startup configuration.
-+    ...(process.env.FLATPAK_ID ? [] : [toggleAutoLaunchTemplate]),
-     toggleStartHiddenTemplate,
-     separatorTemplate,
-     localeTemplate,
 diff --git a/electron/src/managed/backends/linux.ts b/electron/src/managed/backends/linux.ts
-index 1fb84bc..adcaa4d 100644
+index 1fb84bc1..adcaa4d7 100644
 --- a/electron/src/managed/backends/linux.ts
 +++ b/electron/src/managed/backends/linux.ts
 @@ -24,18 +24,32 @@ import {APPLOCK_OVERRIDE_KEY, LINUX_MANAGED_CONFIG_PATH} from '../constants';
@@ -59,3 +43,38 @@ index 1fb84bc..adcaa4d 100644
    }
 +  return false;
  }
+diff --git a/electron/src/menu/system.ts b/electron/src/menu/system.ts
+index 67554fd8..e5f4c976 100644
+--- a/electron/src/menu/system.ts
++++ b/electron/src/menu/system.ts
+@@ -413,16 +413,20 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
+     const linuxTemplate: MenuItemConstructorOptions = {
+       label: `&${config.name}`,
+       submenu: [
+-        {
+-          checked: settings.restore(SettingsType.AUTO_LAUNCH, false),
+-          click: () => {
+-            const shouldAutoLaunch = !settings.restore(SettingsType.AUTO_LAUNCH);
+-            settings.save(SettingsType.AUTO_LAUNCH, shouldAutoLaunch);
+-            return shouldAutoLaunch ? launcher.enable() : launcher.disable();
+-          },
+-          label: locale.getText('menuStartup'),
+-          type: 'checkbox',
+-        },
++        ...(process.env.FLATPAK_ID
++          ? []
++          : [
++              {
++                checked: settings.restore(SettingsType.AUTO_LAUNCH, false),
++                click: () => {
++                  const shouldAutoLaunch = !settings.restore(SettingsType.AUTO_LAUNCH);
++                  settings.save(SettingsType.AUTO_LAUNCH, shouldAutoLaunch);
++                  return shouldAutoLaunch ? launcher.enable() : launcher.disable();
++                },
++                label: locale.getText('menuStartup'),
++                type: 'checkbox',
++              },
++            ]),
+         {
+           checked: settings.restore(SettingsType.START_HIDDEN, false),
+           click: () => {

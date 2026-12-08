@@ -1,5 +1,5 @@
 diff --git a/electron/css/about.css b/electron/css/about.css
-index 4604e02..1e45358 100644
+index 4604e028..1e453581 100644
 --- a/electron/css/about.css
 +++ b/electron/css/about.css
 @@ -55,3 +55,11 @@ img {
@@ -15,7 +15,7 @@ index 4604e02..1e45358 100644
 +  color: #555;
 +}
 diff --git a/electron/html/about.html b/electron/html/about.html
-index c37a569..80f7811 100644
+index c37a569a..80f78118 100644
 --- a/electron/html/about.html
 +++ b/electron/html/about.html
 @@ -8,18 +8,19 @@
@@ -46,7 +46,7 @@ index c37a569..80f7811 100644
    </body>
  </html>
 diff --git a/electron/src/locale/en-US.json b/electron/src/locale/en-US.json
-index 0c28fb0..1f53831 100644
+index 0c28fb0c..1f53831e 100644
 --- a/electron/src/locale/en-US.json
 +++ b/electron/src/locale/en-US.json
 @@ -64,6 +64,7 @@
@@ -58,24 +58,30 @@ index 0c28fb0..1f53831 100644
    "menuSupport": "Support Website",
    "menuSwitchAccount": "Switch to Account {accountIndex}",
 diff --git a/electron/src/mainProcess.ts b/electron/src/mainProcess.ts
-index 27c72ce..8cbb14d 100644
+index 27c72cec..c9df5689 100644
 --- a/electron/src/mainProcess.ts
 +++ b/electron/src/mainProcess.ts
-@@ -140,7 +140,12 @@ const argv = minimist(process.argv.slice(1));
- const fileBasedProxyConfig = settings.restore<string | undefined>(SettingsType.PROXY_SERVER_URL);
- 
- const currentLocale = locale.getCurrent();
--const startHidden = Boolean(argv[config.ARGUMENT.STARTUP] || argv[config.ARGUMENT.HIDDEN]);
-+const hasDeepLink = process.argv.some(argument => argument.startsWith(`${config.customProtocolName}://`));
-+const startHidden = Boolean(
-+  argv[config.ARGUMENT.STARTUP] ||
-+    argv[config.ARGUMENT.HIDDEN] ||
-+    (settings.restore(SettingsType.START_HIDDEN, false) && !hasDeepLink),
-+);
+@@ -144,6 +144,10 @@ const startHidden = Boolean(argv[config.ARGUMENT.STARTUP] || argv[config.ARGUMEN
  const customDownloadPath = settings.restore<string | undefined>(SettingsType.DOWNLOAD_PATH);
  const appHomePath = (path: string) => `${app.getPath('home')}\\${path}`;
  const isInternalBuild = (): boolean => config.environment === 'internal';
-@@ -626,9 +631,20 @@ const showMainWindow = async (mainWindowState: windowStateKeeper.State): Promise
++const shouldStartHidden =
++  startHidden ||
++  (settings.restore(SettingsType.START_HIDDEN, false) &&
++    !process.argv.some(argument => argument.startsWith(`${config.customProtocolName}://`)));
+ 
+ if (customDownloadPath) {
+   electronDl({
+@@ -565,7 +569,7 @@ const initWindowStateKeeper = (): windowStateKeeper.State => {
+ function getMainWindowUrl() {
+   const baseUrl = EnvironmentUtil.web.getWebappUrl();
+   const mainURL = pathToFileURL(INDEX_HTML);
+-  mainURL.searchParams.set('focus', String(!startHidden));
++  mainURL.searchParams.set('focus', String(!shouldStartHidden));
+ 
+   if (!baseUrl) {
+     // No URL configured in init.json (only applies to Wire Gov builds, which don't fall back to a default).
+@@ -626,9 +630,20 @@ const showMainWindow = async (mainWindowState: windowStateKeeper.State): Promise
  
    main.setMenuBarVisibility(showMenuBar);
  
@@ -85,7 +91,7 @@ index 27c72ce..8cbb14d 100644
 +    checkConfigV0FullScreen(mainWindowState);
 +  };
 +
-+  if (startHidden) {
++  if (shouldStartHidden) {
 +    // Restoring a maximized/fullscreen window makes Electron show it, so wait
 +    // until the user actually opens it from the tray.
 +    main.once('show', restoreWindowState);
@@ -98,13 +104,14 @@ index 27c72ce..8cbb14d 100644
  
    if (typeof argv[config.ARGUMENT.DEVTOOLS] !== 'undefined') {
      openDevTools(argv[config.ARGUMENT.DEVTOOLS]).catch(() =>
-@@ -636,12 +652,13 @@ const showMainWindow = async (mainWindowState: windowStateKeeper.State): Promise
+@@ -636,12 +651,13 @@ const showMainWindow = async (mainWindowState: windowStateKeeper.State): Promise
      );
    }
  
+-  if (!startHidden) {
 +  WindowManager.setPrimaryWindowId(main.id);
 +
-   if (!startHidden) {
++  if (!shouldStartHidden) {
      if (!WindowUtil.isInView(main)) {
        main.center();
      }
@@ -113,7 +120,7 @@ index 27c72ce..8cbb14d 100644
      setTimeout(() => main.show(), 800);
    }
  
-@@ -836,6 +853,21 @@ const handleAppEvents = (): void => {
+@@ -836,6 +852,21 @@ const handleAppEvents = (): void => {
    });
  };
  
@@ -135,7 +142,7 @@ index 27c72ce..8cbb14d 100644
  const handlePortableFlags = (): void => {
    configuredUserDataPath.match({
      Just: logConfiguredUserDataPath,
-@@ -1160,6 +1192,7 @@ lifecycle.addRelaunchListeners(async () => {
+@@ -1160,6 +1191,7 @@ lifecycle.addRelaunchListeners(async () => {
  
  // Stop further execution on update to prevent second tray icon
  if (lifecycle.isFirstInstance) {
@@ -144,7 +151,7 @@ index 27c72ce..8cbb14d 100644
      bindIpcEvents,
      ensureMainProcessLogFile() {
 diff --git a/electron/src/managed/ManagedConfig.test.main.ts b/electron/src/managed/ManagedConfig.test.main.ts
-index cdbe0c8..d9ce84b 100644
+index cdbe0c81..d9ce84b2 100644
 --- a/electron/src/managed/ManagedConfig.test.main.ts
 +++ b/electron/src/managed/ManagedConfig.test.main.ts
 @@ -21,6 +21,7 @@ import {fake, replace, restore} from 'sinon';
@@ -222,7 +229,7 @@ index cdbe0c8..d9ce84b 100644
      assert.deepStrictEqual(getManagedConfig(), {applockOverride: false});
    });
 diff --git a/electron/src/managed/ManagedConfig.ts b/electron/src/managed/ManagedConfig.ts
-index a8b4eff..47cf2f2 100644
+index a8b4effb..47cf2f2c 100644
 --- a/electron/src/managed/ManagedConfig.ts
 +++ b/electron/src/managed/ManagedConfig.ts
 @@ -17,6 +17,7 @@
@@ -245,7 +252,7 @@ index a8b4eff..47cf2f2 100644
  
 diff --git a/electron/src/managed/backends/linux.ts b/electron/src/managed/backends/linux.ts
 new file mode 100644
-index 0000000..1fb84bc
+index 00000000..1fb84bc1
 --- /dev/null
 +++ b/electron/src/managed/backends/linux.ts
 @@ -0,0 +1,41 @@
@@ -291,7 +298,7 @@ index 0000000..1fb84bc
 +  }
 +}
 diff --git a/electron/src/managed/constants.ts b/electron/src/managed/constants.ts
-index 07bf472..9c470d6 100644
+index 07bf4720..9c470d65 100644
 --- a/electron/src/managed/constants.ts
 +++ b/electron/src/managed/constants.ts
 @@ -35,3 +35,6 @@ export const APPLOCK_OVERRIDE_KEY = 'applockOverride';
@@ -302,7 +309,7 @@ index 07bf472..9c470d6 100644
 +/** Linux: machine-wide managed config file holding the `APPLOCK_OVERRIDE_KEY` flag. */
 +export const LINUX_MANAGED_CONFIG_PATH = '/etc/wire/managed.json';
 diff --git a/electron/src/menu/TrayHandler.ts b/electron/src/menu/TrayHandler.ts
-index 0ccae9f..dd13d63 100644
+index 0ccae9fe..dd13d63e 100644
 --- a/electron/src/menu/TrayHandler.ts
 +++ b/electron/src/menu/TrayHandler.ts
 @@ -22,6 +22,7 @@ import {app, BrowserWindow, Menu, NativeImage, nativeImage, Tray} from 'electron
@@ -335,7 +342,7 @@ index 0ccae9f..dd13d63 100644
  
      this.icons = {
 diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.test.main.ts
-index 04156e0..b619f1a 100644
+index 04156e07..b9f746b6 100644
 --- a/electron/src/menu/system.test.main.ts
 +++ b/electron/src/menu/system.test.main.ts
 @@ -29,8 +29,8 @@ import * as EnvironmentUtil from '../runtime/EnvironmentUtil';
@@ -349,8 +356,53 @@ index 04156e0..b619f1a 100644
  ];
  
  function collectMenuAccelerators(menuItems: MenuItemConstructorOptions[]): string[] {
+@@ -68,8 +68,26 @@ describe('system menu shortcuts', () => {
+     });
+   }
+ 
++  it('does not register global shortcuts on Linux', () => {
++    replace(EnvironmentUtil, 'platform', {IS_WINDOWS: false, IS_MAC_OS: false, IS_LINUX: true});
++    const registerShortcut = fake.returns(true);
++    const unregisterAllShortcuts = fake();
++    replace(globalShortcut, 'register', registerShortcut);
++    replace(globalShortcut, 'unregisterAll', unregisterAllShortcuts);
++
++    registerGlobalShortcuts();
++    unregisterGlobalShortcuts();
++
++    assert.strictEqual(registerShortcut.callCount, 0);
++    assert.strictEqual(unregisterAllShortcuts.callCount, 0);
++  });
++
+   it('keeps the native menu accelerators for the current supported platform', function () {
+-    if (!EnvironmentUtil.platform.IS_MAC_OS && !EnvironmentUtil.platform.IS_WINDOWS) {
++    if (
++      !EnvironmentUtil.platform.IS_MAC_OS &&
++      !EnvironmentUtil.platform.IS_WINDOWS &&
++      !EnvironmentUtil.platform.IS_LINUX
++    ) {
+       this.skip();
+     }
+ 
+@@ -82,9 +100,15 @@ describe('system menu shortcuts', () => {
+     if (EnvironmentUtil.platform.IS_MAC_OS) {
+       assert.ok(actualAccelerators.includes('Command+Q'));
+       assert.ok(actualAccelerators.includes('Command+,'));
+-    } else {
++    } else if (EnvironmentUtil.platform.IS_WINDOWS) {
+       assert.ok(actualAccelerators.includes('Alt+F4'));
+       assert.ok(actualAccelerators.includes('Ctrl+,'));
++    } else {
++      assert.ok(actualAccelerators.includes('Ctrl+Q'));
++      assert.ok(actualAccelerators.includes('Ctrl+,'));
++      assert.ok(actualAccelerators.includes('Ctrl+Alt+M'));
++      assert.ok(actualAccelerators.includes('F11'));
++      return;
+     }
+     assert.strictEqual(actualAccelerators.includes('Ctrl+Q'), false);
+     assert.strictEqual(actualAccelerators.includes('Ctrl+Alt+M'), false);
 diff --git a/electron/src/menu/system.ts b/electron/src/menu/system.ts
-index 8f84ca9..c73d451 100644
+index 8f84ca93..67554fd8 100644
 --- a/electron/src/menu/system.ts
 +++ b/electron/src/menu/system.ts
 @@ -36,12 +36,14 @@ import {SettingsType} from '../settings/SettingsType';
@@ -369,55 +421,56 @@ index 8f84ca9..c73d451 100644
  });
  
  const separatorTemplate: MenuItemConstructorOptions = {
-@@ -181,6 +183,17 @@ const toggleAutoLaunchTemplate: MenuItemConstructorOptions = {
-   type: 'checkbox',
- };
- 
-+const toggleStartHiddenTemplate: MenuItemConstructorOptions = {
-+  checked: settings.restore(SettingsType.START_HIDDEN, false),
-+  click: () => {
-+    const startHidden = !settings.restore(SettingsType.START_HIDDEN, false);
-+    settings.save(SettingsType.START_HIDDEN, startHidden);
-+    settings.persistToFile();
-+  },
-+  label: locale.getText('menuStartHidden'),
-+  type: 'checkbox',
-+};
-+
- const editTemplate: MenuItemConstructorOptions = {
-   label: `&${locale.getText('menuEdit')}`,
-   submenu: [
-@@ -355,6 +368,25 @@ const win32Template: MenuItemConstructorOptions = {
-   ],
- };
- 
-+const linuxTemplate: MenuItemConstructorOptions = {
-+  label: `&${config.name}`,
-+  submenu: [
-+    toggleAutoLaunchTemplate,
-+    toggleStartHiddenTemplate,
-+    separatorTemplate,
-+    localeTemplate,
-+    separatorTemplate,
-+    spellingTemplate,
-+    separatorTemplate,
-+    signOutTemplate,
-+    {
-+      accelerator: 'Ctrl+Q',
-+      click: () => lifecycle.quit(),
-+      label: locale.getText('menuQuit'),
-+    },
-+  ],
-+};
-+
- const processMenu = (template: Iterable<MenuItemConstructorOptions>, language: locale.SupportedI18nLanguage): void => {
-   for (const item of template) {
-     if (item.submenu) {
-@@ -407,6 +439,48 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
+@@ -407,6 +409,114 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
      }
    }
  
 +  if (EnvironmentUtil.platform.IS_LINUX && Array.isArray(windowTemplate.submenu)) {
++    const linuxTemplate: MenuItemConstructorOptions = {
++      label: `&${config.name}`,
++      submenu: [
++        {
++          checked: settings.restore(SettingsType.AUTO_LAUNCH, false),
++          click: () => {
++            const shouldAutoLaunch = !settings.restore(SettingsType.AUTO_LAUNCH);
++            settings.save(SettingsType.AUTO_LAUNCH, shouldAutoLaunch);
++            return shouldAutoLaunch ? launcher.enable() : launcher.disable();
++          },
++          label: locale.getText('menuStartup'),
++          type: 'checkbox',
++        },
++        {
++          checked: settings.restore(SettingsType.START_HIDDEN, false),
++          click: () => {
++            const startHidden = !settings.restore(SettingsType.START_HIDDEN, false);
++            settings.save(SettingsType.START_HIDDEN, startHidden);
++            settings.persistToFile();
++          },
++          label: locale.getText('menuStartHidden'),
++          type: 'checkbox',
++        },
++        separatorTemplate,
++        {label: locale.getText('menuLocale'), submenu: createLanguageSubmenu()},
++        separatorTemplate,
++        {
++          checked: settings.restore(SettingsType.ENABLE_SPELL_CHECKING, true),
++          click: () => toggleSpellChecking(),
++          label: locale.getText('menuEnableSpellChecking'),
++          type: 'checkbox',
++        },
++        separatorTemplate,
++        {
++          click: (_menuItem, baseWindow) =>
++            sendToWebContents(baseWindow, EVENT_TYPE.UI.SYSTEM_MENU, EVENT_TYPE.ACTION.SIGN_OUT),
++          label: locale.getText('menuSignOut'),
++        },
++        {
++          accelerator: 'Ctrl+Q',
++          click: () => lifecycle.quit(),
++          label: locale.getText('menuQuit'),
++        },
++      ],
++    };
 +    const muteAccelerator = 'Ctrl+Alt+M';
 +
 +    const muteShortcut: MenuItemConstructorOptions = {
@@ -444,9 +497,10 @@ index 8f84ca9..c73d451 100644
 +
 +    windowTemplate.submenu.push(muteShortcut, ...switchShortcuts);
 +
++    const linuxEditTemplate = menuTemplate[1];
 +    menuTemplate.unshift(linuxTemplate);
-+    if (Array.isArray(editTemplate.submenu)) {
-+      editTemplate.submenu.push(separatorTemplate, {
++    if (Array.isArray(linuxEditTemplate.submenu)) {
++      linuxEditTemplate.submenu.push(separatorTemplate, {
 +        accelerator: 'Ctrl+,',
 +        click: (_menuItem, baseWindow) =>
 +          sendToWebContents(baseWindow, EVENT_TYPE.UI.SYSTEM_MENU, EVENT_TYPE.PREFERENCES.SHOW),
@@ -454,15 +508,35 @@ index 8f84ca9..c73d451 100644
 +      });
 +    }
 +    if (Array.isArray(windowTemplate.submenu)) {
-+      windowTemplate.submenu.push(separatorTemplate, toggleMenuTemplate, separatorTemplate, toggleFullScreenTemplate);
++      windowTemplate.submenu.push(
++        separatorTemplate,
++        {
++          checked: settings.restore(SettingsType.SHOW_MENU_BAR, true),
++          click: () => toggleMenuBar(),
++          label: locale.getText('menuShowHide'),
++          type: 'checkbox',
++        },
++        separatorTemplate,
++        {
++          accelerator: 'F11',
++          checked: isFullScreen,
++          click: () => {
++            const mainBrowserWindow = WindowManager.getPrimaryWindow();
++            if (mainBrowserWindow) {
++              mainBrowserWindow.setFullScreen(!mainBrowserWindow.isFullScreen());
++            }
++          },
++          label: locale.getText('menuFullScreen'),
++          type: 'checkbox',
++        },
++      );
 +    }
-+    toggleFullScreenTemplate.checked = isFullScreen;
 +  }
 +
    if (!EnvironmentUtil.platform.IS_MAC_OS) {
      if (Array.isArray(helpTemplate.submenu)) {
        helpTemplate.submenu.push(separatorTemplate, aboutTemplate);
-@@ -435,24 +509,28 @@ export const toggleSpellChecking = async (): Promise<void> => {
+@@ -435,24 +545,28 @@ export const toggleSpellChecking = async (): Promise<void> => {
  };
  
  export const registerGlobalShortcuts = (): void => {
@@ -505,7 +579,7 @@ index 8f84ca9..c73d451 100644
 +  }
  };
 diff --git a/electron/src/preload/menu/preload-about.test.renderer.ts b/electron/src/preload/menu/preload-about.test.renderer.ts
-index ffc28e5..70a82de 100644
+index ffc28e52..70a82de7 100644
 --- a/electron/src/preload/menu/preload-about.test.renderer.ts
 +++ b/electron/src/preload/menu/preload-about.test.renderer.ts
 @@ -84,4 +84,67 @@ describe('loadedAboutScreen', () => {
@@ -577,7 +651,7 @@ index ffc28e5..70a82de 100644
 +  });
  });
 diff --git a/electron/src/preload/menu/preload-about.ts b/electron/src/preload/menu/preload-about.ts
-index 8abbb92..4d1be23 100644
+index 8abbb922..4d1be23a 100644
 --- a/electron/src/preload/menu/preload-about.ts
 +++ b/electron/src/preload/menu/preload-about.ts
 @@ -40,7 +40,10 @@ ipcRenderer.once(EVENT_TYPE.ABOUT.LOCALE_RENDER, (_event, labels: Record<string,
@@ -652,7 +726,7 @@ index 8abbb92..4d1be23 100644
    if (logoElement instanceof HTMLImageElement) {
      logoElement.src = '../img/logo.256.png';
 diff --git a/electron/src/runtime/EnvironmentUtil.ts b/electron/src/runtime/EnvironmentUtil.ts
-index 5efca9c..00bb4bf 100644
+index 5efca9c5..00bb4bf9 100644
 --- a/electron/src/runtime/EnvironmentUtil.ts
 +++ b/electron/src/runtime/EnvironmentUtil.ts
 @@ -75,11 +75,29 @@ export const app = {
@@ -686,7 +760,7 @@ index 5efca9c..00bb4bf 100644
    currentEnvironment = env;
    settings.save(SettingsType.ENV, env);
 diff --git a/electron/src/runtime/configurePortableUserData.ts b/electron/src/runtime/configurePortableUserData.ts
-index 59370d5..4c36a55 100644
+index 59370d5b..4c36a559 100644
 --- a/electron/src/runtime/configurePortableUserData.ts
 +++ b/electron/src/runtime/configurePortableUserData.ts
 @@ -38,6 +38,7 @@ function getPortableUserDataPathParameters(): PortableUserDataPathParameters {
@@ -698,7 +772,7 @@ index 59370d5..4c36a55 100644
      portableModeEnabled: Boolean(commandLineArguments[config.ARGUMENT.PORTABLE]),
      userDataDirectoryArgument: getStringCommandLineArgument(commandLineArguments, config.ARGUMENT.USER_DATA_DIR),
 diff --git a/electron/src/runtime/portableUserData.test.main.ts b/electron/src/runtime/portableUserData.test.main.ts
-index b067dfd..de23977 100644
+index b067dfda..de23977f 100644
 --- a/electron/src/runtime/portableUserData.test.main.ts
 +++ b/electron/src/runtime/portableUserData.test.main.ts
 @@ -31,19 +31,21 @@ describe('portable user-data path', () => {
@@ -742,7 +816,7 @@ index b067dfd..de23977 100644
        setUserDataPath: userDataPath => configuredUserDataPaths.push(userDataPath),
      });
 diff --git a/electron/src/runtime/portableUserData.ts b/electron/src/runtime/portableUserData.ts
-index e7ecf33..bcc35af 100644
+index e7ecf338..bcc35af2 100644
 --- a/electron/src/runtime/portableUserData.ts
 +++ b/electron/src/runtime/portableUserData.ts
 @@ -25,6 +25,7 @@ export type PortableUserDataPathParameters = {
@@ -765,7 +839,7 @@ index e7ecf33..bcc35af 100644
  
    return Maybe.nothing<string>();
 diff --git a/electron/src/settings/SettingsType.ts b/electron/src/settings/SettingsType.ts
-index 3aecfd3..93b29a6 100644
+index 3aecfd32..93b29a62 100644
 --- a/electron/src/settings/SettingsType.ts
 +++ b/electron/src/settings/SettingsType.ts
 @@ -58,6 +58,8 @@ export enum SettingsType {
@@ -778,7 +852,7 @@ index 3aecfd3..93b29a6 100644
    WINDOW_BOUNDS = 'bounds',
  }
 diff --git a/electron/src/settings/config.ts b/electron/src/settings/config.ts
-index 91e9a28..892d986 100644
+index 91e9a28a..892d9867 100644
 --- a/electron/src/settings/config.ts
 +++ b/electron/src/settings/config.ts
 @@ -30,12 +30,15 @@ interface WireJson {
@@ -798,7 +872,7 @@ index 91e9a28..892d986 100644
    websiteUrl: string;
  }
 diff --git a/electron/src/window/AboutWindow.ts b/electron/src/window/AboutWindow.ts
-index d14796b..abb9651 100644
+index d14796b4..abb9651b 100644
 --- a/electron/src/window/AboutWindow.ts
 +++ b/electron/src/window/AboutWindow.ts
 @@ -51,8 +51,8 @@ const ABOUT_WINDOW_ALLOWLIST = [
