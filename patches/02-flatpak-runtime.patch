@@ -47,13 +47,14 @@ diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.te
 index b9f746b..3e9143e 100644
 --- a/electron/src/menu/system.test.main.ts
 +++ b/electron/src/menu/system.test.main.ts
-@@ -108,6 +108,9 @@ describe('system menu shortcuts', () => {
+@@ -108,6 +108,10 @@ describe('system menu shortcuts', () => {
        assert.ok(actualAccelerators.includes('Ctrl+,'));
        assert.ok(actualAccelerators.includes('Ctrl+Alt+M'));
        assert.ok(actualAccelerators.includes('F11'));
 +      const linuxSubmenu = buildMenu.firstCall.args[0][0].submenu;
 +      assert.ok(Array.isArray(linuxSubmenu));
-+      assert.strictEqual(linuxSubmenu.length, process.env.FLATPAK_ID ? 8 : 9);
++      const hasAutostartItem = linuxSubmenu.some(item => item.label === locale.getText('menuStartup'));
++      assert.strictEqual(hasAutostartItem, !process.env.FLATPAK_ID);
        return;
      }
      assert.strictEqual(actualAccelerators.includes('Ctrl+Q'), false);
