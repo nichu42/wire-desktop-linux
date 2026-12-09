@@ -47,7 +47,15 @@ diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.te
 index b9f746b..3e9143e 100644
 --- a/electron/src/menu/system.test.main.ts
 +++ b/electron/src/menu/system.test.main.ts
-@@ -108,6 +108,10 @@ describe('system menu shortcuts', () => {
+@@ -27,6 +27,7 @@
+
+ import * as EnvironmentUtil from '../runtime/EnvironmentUtil';
+ import {config} from '../settings/config';
++import * as locale from '../locale';
+
+ const supportedPlatforms = [
+   {name: 'Windows', platform: {IS_WINDOWS: true, IS_MAC_OS: false, IS_LINUX: false}},
+@@ -108,6 +109,10 @@ describe('system menu shortcuts', () => {
        assert.ok(actualAccelerators.includes('Ctrl+,'));
        assert.ok(actualAccelerators.includes('Ctrl+Alt+M'));
        assert.ok(actualAccelerators.includes('F11'));
