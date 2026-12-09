@@ -143,7 +143,8 @@ release; a failure creates a `Canary build failure` issue.
 `flatpak.yml` triggers every 6 hours (`00:37, 06:37, 12:37, 18:37 UTC`), on `workflow_dispatch`
 (`tag`, `electron`, `builder`, `force`, `publish`, `runner`) and pushes to the Flatpak files. Jobs:
 `resolve` → `build` (offline source build, test-signed repo, smoke, manifest/
-AppStream lint) → `publish` (artifact-to-release check, production GPG signing,
+AppStream lint, plus a targeted `system.test.main.ts` menu check for the
+Flatpak autostart omission) → `publish` (artifact-to-release check, production GPG signing,
 signed repo and single-file bundle install/smoke, attestation, Pages, a check of
 the deployed repository, and attaching the `.flatpak` bundle + `.sha256` to the
 matching GitHub release). The scheduled/dispatched `dependency-check`

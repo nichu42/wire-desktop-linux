@@ -345,8 +345,9 @@ diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.te
 index 04156e0..b9f746b 100644
 --- a/electron/src/menu/system.test.main.ts
 +++ b/electron/src/menu/system.test.main.ts
-@@ -29,8 +29,8 @@ import * as EnvironmentUtil from '../runtime/EnvironmentUtil';
+@@ -29,8 +29,9 @@ import * as EnvironmentUtil from '../runtime/EnvironmentUtil';
  import {config} from '../settings/config';
++import * as locale from '../locale';
  
  const supportedPlatforms = [
 -  {name: 'Windows', platform: {IS_WINDOWS: true, IS_MAC_OS: false}},

@@ -92,7 +92,10 @@ jobs:
             local out rc
             out="$(git -C "$work/upstream" apply --3way --check "$patch" 2>&1)" rc=$? || true
             # --3way --check exits 0 even with conflict markers, so grep too.
-            if [ "$rc" -ne 0 ] || grep -q "with conflicts" <<<"$out" || grep -q "^error:" <<<"$out"; then
+            # (Do not grep for ^error:: git prints "lacks the necessary blob,
+            # falling back to direct application" informationally even when
+            # the fallback applies cleanly; rc and conflict markers are the signal.)
+            if [ "$rc" -ne 0 ] || grep -q "with conflicts" <<<"$out"; then
               printf 'FAIL %s (%s)\n%s\n' "$label" "$ref" "$out" >> "$report"
               printf '%s\n' "$out" > "$work/$label.log" || true
               return 1
