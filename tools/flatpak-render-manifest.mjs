@@ -10,6 +10,7 @@
 //     --tag windows/3.46.5382 --commit <sha> --version 3.46.5382 --build 5382 \
 //     --electron 43.8.10 --yarn 3.3.1 --config-url <url> --config-sha256 <sha> \
 //     --runtime 26.08 --base 26.08 --node 26 [--date YYYY-MM-DD] \
+//     [--release-tag v3.46.5382-r1] \
 //     [--output flatpak/io.github.nichu42.wire-desktop-linux.yml]
 
 import fs from 'node:fs';
@@ -41,6 +42,12 @@ for (const key of required) {
   }
 }
 
+// Shown in the in-app About screen; defaults to the plain version so local
+// builds without a GitHub release still render something sensible.
+if (!options['release-tag']) {
+  options['release-tag'] = `v${options.version}`;
+}
+
 const values = {
   RUNTIME_VERSION: options.runtime,
   BASE_VERSION: options.base,
@@ -48,6 +55,7 @@ const values = {
   UPSTREAM_TAG: options.tag,
   UPSTREAM_COMMIT: options.commit,
   APP_VERSION: options.version,
+  RELEASE_TAG: options['release-tag'],
   BUILD_NUMBER: options.build,
   BUILD_DATE: options.date || new Date().toISOString().slice(0, 10),
   ELECTRON_VERSION: options.electron,

@@ -12,7 +12,8 @@
 # Usage:
 #   tools/flatpak-prepare.sh [tag] [--electron supported|latest|upstream] \
 #     [--builder latest|upstream] [--electron-version v] [--builder-version v] \
-#     [--fuses-version v] [--runtime branch] [--node major] [--output path]
+#     [--fuses-version v] [--runtime branch] [--node major] [--output path] \
+#     [--release-tag v3.46.5382-r1]
 #
 # Environment:
 #   ELECTRON_POLICY   Electron version policy (default: supported)
@@ -21,6 +22,7 @@
 #   BASE_VERSION      Electron2 BaseApp branch (default: RUNTIME_VERSION)
 #   NODE_VERSION      Node SDK extension major (default: auto via flatpak-resolve.sh)
 #   OUTPUT            Rendered manifest path
+#   RELEASE_TAG       GitHub release shown in the About screen (default: v<version>)
 
 set -euo pipefail
 
@@ -37,6 +39,7 @@ RUNTIME_VERSION="${RUNTIME_VERSION:-}"
 BASE_VERSION="${BASE_VERSION:-}"
 NODE_VERSION="${NODE_VERSION:-}"
 OUTPUT="${OUTPUT:-}"
+RELEASE_TAG="${RELEASE_TAG:-}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -49,6 +52,7 @@ while [ "$#" -gt 0 ]; do
     --runtime) RUNTIME_VERSION="${2:-}"; shift 2 ;;
     --node) NODE_VERSION="${2:-}"; shift 2 ;;
     --output) OUTPUT="${2:-}"; shift 2 ;;
+    --release-tag) RELEASE_TAG="${2:-}"; shift 2 ;;
     -h | --help)
       sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -86,6 +90,7 @@ if ! [[ "$TAG" =~ ^windows/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
 fi
 VERSION="${BASH_REMATCH[1]}"
 BUILD="${VERSION##*.}"
+RELEASE_TAG="${RELEASE_TAG:-v$VERSION}"
 
 for cmd in curl git jq sha256sum node flatpak-node-generator; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -192,6 +197,7 @@ render_args=(
   --tag "$TAG"
   --commit "$commit"
   --version "$VERSION"
+  --release-tag "$RELEASE_TAG"
   --build "$BUILD"
   --electron "$electron"
   --yarn "$yarn_version"
@@ -213,6 +219,7 @@ jq -n \
   --arg tag "$TAG" \
   --arg commit "$commit" \
   --arg version "$VERSION" \
+  --arg release_tag "$RELEASE_TAG" \
   --arg build "$BUILD" \
   --arg electron "$electron" \
   --arg upstream_electron "$upstream_electron" \
@@ -237,6 +244,7 @@ jq -n \
     upstream_tag: $tag,
     upstream_commit: $commit,
     version: $version,
+    release_tag: $release_tag,
     build: $build,
     electron: $electron,
     upstream_electron: $upstream_electron,
@@ -257,4 +265,4 @@ jq -n \
     prepared_at: $date
   }' > flatpak/prepared.json
 
-echo "flatpak-prepare: prepared Wire $VERSION (Electron $electron, builder $builder, config $config_ref)"
+echo "flatpak-prepare: prepared Wire $VERSION ($RELEASE_TAG, Electron $electron, builder $builder, config $config_ref)"

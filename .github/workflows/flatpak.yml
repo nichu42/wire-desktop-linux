@@ -79,6 +79,7 @@ jobs:
       fuses: ${{ steps.r.outputs.fuses }}
       runtime: ${{ steps.r.outputs.runtime }}
       node: ${{ steps.r.outputs.node }}
+      release_tag: ${{ steps.r.outputs.release_tag }}
       eol_escape: ${{ steps.r.outputs.eol_escape }}
       electron_policy: ${{ steps.r.outputs.electron_policy }}
       builder_policy: ${{ steps.r.outputs.builder_policy }}
@@ -170,10 +171,20 @@ jobs:
             skip=false
           fi
 
+          # The About screen names the newest GitHub release for this version
+          # so users can tell whether their install is current. Falls back to
+          # the plain version when no release exists yet (first build).
+          release_tag="$(gh release list --limit 20 --json tagName,isDraft \
+            --jq "[.[] | select(.isDraft | not) | select(.tagName == \"v${version}\" or (.tagName | startswith(\"v${version}-r\")))] | .[0].tagName // empty")"
+          if [ -z "$release_tag" ]; then
+            release_tag="v$version"
+          fi
+
           {
             echo "tag=$tag"
             echo "version=$version"
             echo "build=$build"
+            echo "release_tag=$release_tag"
             echo "electron=$target_electron"
             echo "upstream_electron=$upstream_electron"
             echo "builder=$target_builder"
@@ -192,6 +203,7 @@ jobs:
             echo "### Flatpak resolve"
             echo "- Upstream: \`$tag\`"
             echo "- Version: \`$version\`"
+            echo "- Release: \`$release_tag\`"
             echo "- Electron: \`$target_electron\` (upstream pin: \`$upstream_electron\`, policy: \`$ELECTRON_POLICY\`)"
             echo "- electron-builder: \`$target_builder\` (upstream pin: \`$upstream_builder\`, policy: \`$BUILDER_POLICY\`)"
             echo "- Runtime: \`org.freedesktop.Platform//$target_runtime\`; Node SDK: \`node$target_node\`"
@@ -219,6 +231,7 @@ jobs:
       ELECTRON_POLICY: ${{ needs.resolve.outputs.electron_policy }}
       BUILDER_POLICY: ${{ needs.resolve.outputs.builder_policy }}
       FINGERPRINT: ${{ needs.resolve.outputs.fingerprint }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       RUN_ID: ${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,7 +262,8 @@ jobs:
             --builder-version "$BUILDER" \
             --fuses-version "$FUSES" \
             --runtime "$RUNTIME" \
-            --node "$NODE"
+            --node "$NODE" \
+            --release-tag "$RELEASE_TAG"
 
       - name: Build Flatpak
         run: |
