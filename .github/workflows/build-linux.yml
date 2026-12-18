@@ -230,42 +230,82 @@ jobs:
             echo "::warning::Linux runtime patch did not apply; building upstream Linux behaviour."
           fi
 
-      - name: Verify upstream uses npm
+      - name: Detect upstream toolchain
+        id: toolchain
         run: |
           set -euo pipefail
-          if ! jq -e '.packageManager | test("^npm@")' src/package.json >/dev/null; then
-            echo "::error::Upstream $TAG does not pin npm in packageManager; this pipeline supports npm-based upstream releases (>= windows/3.47.5383, Node 26) only."
+          toolchain="$(bash tools/detect-toolchain.sh src)"
+          echo "$toolchain"
+          if [ "$(jq -r '.supported' <<<"$toolchain")" != true ]; then
+            echo "::error::Upstream $TAG toolchain is not handled automatically: $(jq -r '.reason' <<<"$toolchain"). Extend tools/detect-toolchain.sh and the pipeline branches instead of pinning tools again; upstream-health files a toolchain-drift issue for this."
             exit 1
           fi
+          {
+            echo "node_version_file=src/$(jq -r '.node_version_file' <<<"$toolchain")"
+            echo "package_manager=$(jq -r '.package_manager' <<<"$toolchain")"
+            echo "package_manager_version=$(jq -r '.package_manager_version' <<<"$toolchain")"
+            echo "lockfile=$(jq -r '.lockfile' <<<"$toolchain")"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Upstream toolchain (detected)"
+            echo "- Node: \`$(jq -r '.node_version' <<<"$toolchain")\` (\`$(jq -r '.node_version_file' <<<"$toolchain")\`)"
+            echo "- Package manager: \`$(jq -r '.package_manager' <<<"$toolchain")\` $(jq -r '.package_manager_version' <<<"$toolchain") (lockfile: \`$(jq -r '.lockfile' <<<"$toolchain")\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: src/.nvmrc
-          cache: npm
-          cache-dependency-path: src/package-lock.json
+          node-version-file: ${{ steps.toolchain.outputs.node_version_file }}
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
+            ~/.npm
+            src/.yarn/cache
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ runner.os }}-${{ needs.resolve.outputs.electron }}-${{ hashFiles('src/package-lock.json') }}
+          key: ${{ runner.os }}-${{ steps.toolchain.outputs.package_manager }}-${{ needs.resolve.outputs.electron }}-${{ hashFiles('src/package-lock.json', 'src/yarn.lock', 'src/pnpm-lock.yaml') }}
           restore-keys: |
-            ${{ runner.os }}-${{ needs.resolve.outputs.electron }}-
+            ${{ runner.os }}-${{ steps.toolchain.outputs.package_manager }}-${{ needs.resolve.outputs.electron }}-
 
       - name: Override dependency versions
         env:
+          PACKAGE_MANAGER: ${{ steps.toolchain.outputs.package_manager }}
+          PACKAGE_MANAGER_VERSION: ${{ steps.toolchain.outputs.package_manager_version }}
           # Playwright browsers are only needed for the e2e suite, which this
           # pipeline never runs; skip the download in its postinstall.
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 'true'
         run: |
           set -euo pipefail
           cd src
-          npm pkg set "devDependencies.electron=$ELECTRON" \
-            "devDependencies.electron-builder=$BUILDER" \
-            "devDependencies.@electron/fuses=$FUSES"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm ci --no-audit --no-fund
+          case "$PACKAGE_MANAGER" in
+            npm)
+              npm pkg set "devDependencies.electron=$ELECTRON" \
+                "devDependencies.electron-builder=$BUILDER" \
+                "devDependencies.@electron/fuses=$FUSES"
+              npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+              npm ci --no-audit --no-fund
+              ;;
+            yarn)
+              yarn_spec="yarn@${PACKAGE_MANAGER_VERSION:-berry}"
+              if command -v corepack >/dev/null 2>&1; then
+                corepack enable
+                corepack prepare "$yarn_spec" --activate
+              fi
+              if ! command -v yarn >/dev/null 2>&1; then
+                # Install outside the project dir so its devEngines cannot
+                # reject the helper install; corepack is gone in Node >= 25.
+                (cd "$RUNNER_TEMP" && npm install --global --prefix "$RUNNER_TEMP/yarn-bin" "$yarn_spec")
+                echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH"
+                export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
+              fi
+              yarn up "electron@$ELECTRON" "electron-builder@$BUILDER" "@electron/fuses@$FUSES"
+              yarn install --immutable
+              ;;
+            *)
+              echo "::error::Unsupported package manager: $PACKAGE_MANAGER" >&2
+              exit 1
+              ;;
+          esac
           installed=$(node -p "require('./node_modules/electron/package.json').version")
           if [ "$installed" != "$ELECTRON" ]; then
             echo "Installed Electron $installed, expected $ELECTRON" >&2
@@ -286,7 +326,7 @@ jobs:
       - name: Lint scripts
         run: |
           shellcheck install.sh tools/release-notes.sh tools/smoke-test.sh \
-            tools/resolve-deps.sh \
+            tools/resolve-deps.sh tools/detect-toolchain.sh \
             tools/flatpak-resolve.sh tools/flatpak-prepare.sh tools/flatpak-repo.sh \
             tools/flatpak-keygen.sh tools/flatpak-dependencies.sh \
             tools/smoke-test-flatpak.sh flatpak/wire-desktop-flatpak.sh
@@ -316,11 +356,17 @@ jobs:
 
       - name: Run upstream test suite
         working-directory: src
+        env:
+          PACKAGE_MANAGER: ${{ steps.toolchain.outputs.package_manager }}
         run: |
           set -euo pipefail
-          if ! xvfb-run -a npm test; then
+          test_cmd=(npm test)
+          if [ "$PACKAGE_MANAGER" = yarn ]; then
+            test_cmd=(yarn test)
+          fi
+          if ! xvfb-run -a "${test_cmd[@]}"; then
             echo "::warning::upstream test suite failed; retrying once for known UI-test flakes"
-            xvfb-run -a npm test
+            xvfb-run -a "${test_cmd[@]}"
           fi
 
       - name: Stamp production configuration
@@ -335,12 +381,17 @@ jobs:
       - name: Build AppImage (latest electron-builder, fallback upstream)
         working-directory: src
         env:
+          PACKAGE_MANAGER: ${{ steps.toolchain.outputs.package_manager }}
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 'true'
         run: |
           set -euo pipefail
           sed -i "s/@VERSION@/$VERSION/g; s/@DATE@/$(date -u +%F)/g" \
             resources/io.github.nichu42.WireDesktop.metainfo.xml
-          npm run build:prepare
+          if [ "$PACKAGE_MANAGER" = yarn ]; then
+            yarn build:prepare
+          else
+            npm run build:prepare
+          fi
 
           revision_suffix="$REVISION"
           if [ "$revision_suffix" = "0" ]; then
@@ -354,9 +405,14 @@ jobs:
           if ! build_appimage; then
             current_builder=$(node -p "require('electron-builder/package.json').version")
             echo "::warning::electron-builder $current_builder failed; retrying with upstream $UPSTREAM_BUILDER"
-            npm pkg set "devDependencies.electron-builder=$UPSTREAM_BUILDER"
-            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-            npm ci --no-audit --no-fund
+            if [ "$PACKAGE_MANAGER" = yarn ]; then
+              yarn up "electron-builder@$UPSTREAM_BUILDER"
+              yarn install --immutable
+            else
+              npm pkg set "devDependencies.electron-builder=$UPSTREAM_BUILDER"
+              npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+              npm ci --no-audit --no-fund
+            fi
             rm -rf wrap/dist
             build_appimage
           fi
@@ -415,10 +471,12 @@ jobs:
         env:
           RUNTIME_APPLIED: ${{ steps.runtime.outputs.applied }}
           RUN_ID: ${{ github.run_id }}
+          LOCKFILE: ${{ steps.toolchain.outputs.lockfile }}
+          PACKAGE_MANAGER: ${{ steps.toolchain.outputs.package_manager }}
         run: |
           set -euo pipefail
           commit=$(cat .upstream-commit)
-          lock_hash=$(sha256sum package-lock.json | cut -d' ' -f1)
+          lock_hash=$(sha256sum "$LOCKFILE" | cut -d' ' -f1)
           jq -n \
             --arg schema "1" \
             --arg upstream_tag "$TAG" \
@@ -433,6 +491,7 @@ jobs:
             --arg fingerprint "$FINGERPRINT" \
             --arg runtime_patch "$RUNTIME_APPLIED" \
             --arg lockfile_sha256 "$lock_hash" \
+            --arg package_manager "$PACKAGE_MANAGER" \
             --arg electron_policy "$ELECTRON_POLICY" \
             --arg eol_escape "$EOL_ESCAPE" \
             --arg built_at "$(date -u +%FT%TZ)" \
@@ -451,6 +510,7 @@ jobs:
               fingerprint: $fingerprint,
               runtime_patch: ($runtime_patch == "true"),
               lockfile_sha256: $lockfile_sha256,
+              package_manager: $package_manager,
               electron_policy: $electron_policy,
               eol_escape: ($eol_escape == "true"),
               built_at: $built_at,

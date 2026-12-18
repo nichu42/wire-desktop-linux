@@ -43,11 +43,16 @@ Flatpak repository.
 5. Pin every third-party action to a full commit SHA. Dependabot updates them.
    Do not use `ubuntu-latest` for the artifact build; use explicit LTS labels.
 6. Do not commit override lockfiles or pin app dependencies in this repository. Resolve
-   Electron and electron-builder at build time with `npm pkg set` +
-   `npm install --package-lock-only`, then `npm ci`; never edit the lockfile
-   with `jq` or add an `overrides` block. Upstream is npm-based since
-   `windows/3.47.5383` (Node 26, `.nvmrc`); the Yarn-based tags (<= 3.46) are
-   no longer buildable and the pipelines fail closed on them.
+   Electron and electron-builder at build time with the detected package
+   manager (`npm pkg set` + `npm install --package-lock-only` + `npm ci`, or
+   `yarn up` + `yarn install --immutable`); never edit the lockfile with `jq`
+   or add an `overrides` block. Both pipelines detect the upstream toolchain
+   at build time via `tools/detect-toolchain.sh` (Node version file,
+   package manager, lockfile) and adapt between npm (upstream >= 3.47:
+   Node 26, `.nvmrc`) and Yarn Berry (<= 3.46: Node 22, `.node-version`)
+   automatically; unknown toolchains fail closed and `upstream-health`
+   files a `toolchain-drift` early-warning issue. Never hardcode one
+   toolchain again — extend detection instead.
 7. Keep `@electron/fuses` at upstream's `1.8.x`. The 2.x `exports` map breaks
    upstream's `moduleResolution: node` typecheck.
 8. Do not put `--no-sandbox` in the desktop entry. electron-builder 26.18 adds
@@ -68,11 +73,14 @@ Flatpak repository.
     and smoke test. The AppImage keeps its best-effort patch behavior.
 14. The Flatpak follows the same Electron, `electron-builder` and
     `@electron/fuses` resolution policy as the AppImage (`tools/resolve-deps.sh`).
-    `tools/flatpak-prepare.sh` updates the working lockfile with
-    `npm install --package-lock-only` and generates offline sources with
-    `flatpak-node-generator` (npm mode) before `flatpak-builder` runs
-    `npm ci --offline --ignore-scripts` offline; do not commit the generated
-    `flatpak/package.json` or `flatpak/package-lock.json`.
+    `tools/flatpak-prepare.sh` updates the working lockfile with the detected
+    package manager (`npm install --package-lock-only` or `yarn up
+    --mode=update-lockfile`), generates offline sources with
+    `flatpak-node-generator` in the matching mode, and renders the manifest
+    for that manager (`npm ci --offline --ignore-scripts` or Yarn Berry
+    offline install) before `flatpak-builder` runs it offline; do not commit
+    the generated `flatpak/package.json` or lockfile (`package-lock.json` /
+    `yarn.lock`).
 15. The Flatpak never passes `--no-sandbox`; it uses zypak from the Electron2
     BaseApp and the same fuses as the AppImage. Camera access goes through the
     XDG Camera portal with `WebRtcPipeWireCamera`; do not add `--device=all`.
@@ -98,6 +106,7 @@ Flatpak repository.
 | `patches/02-flatpak-runtime.patch` | Hides the Flatpak-incompatible autostart toggle |
 | `flatpak/` | Manifest template, desktop entry, metainfo, zypak wrapper, Flatpak electron-builder config |
 | `tools/resolve-deps.sh` | Resolves Electron, `electron-builder` and `@electron/fuses` policy versions |
+| `tools/detect-toolchain.sh` | Detects upstream Node/package-manager/lockfile toolchain; pipelines adapt or fail closed |
 | `tools/flatpak-resolve.sh` | Resolves the newest compatible Flathub runtime and active LTS Node SDK extension |
 | `tools/flatpak-prepare.sh` | Resolves the tag/deps/config, updates lockfile, generates offline sources, renders manifest |
 | `tools/flatpak-render-manifest.mjs` | Fills the Flatpak manifest template |
@@ -119,7 +128,7 @@ Flatpak repository.
 | `.github/workflows/build-linux.yml` | Resolve → build → 22.04 smoke → publish |
 | `.github/workflows/flatpak.yml` | Flatpak resolve → build/test → sign → Pages |
 | `.github/workflows/runner-freshness.yml` | Weekly runner migration check + canary |
-| `.github/workflows/upstream-health.yml` | Daily patch-applicability + missing-release check, files `patch-drift` / `release-missing` issues |
+| `.github/workflows/upstream-health.yml` | Daily patch-applicability, toolchain-drift + missing-release check, files `patch-drift` / `toolchain-drift` / `release-missing` issues |
 | `.github/workflows/lint.yml` | actionlint, zizmor, shellcheck, node --check |
 | `.github/workflows/scorecard.yml` | OpenSSF Scorecard |
 | `.github/workflows/keepalive.yml` | Monthly commit against the 60-day schedule disable |
@@ -171,8 +180,12 @@ they match, it closes stale issues.
 `upstream-health.yml` runs daily (`04:19 UTC`), on `workflow_dispatch`, and on
 pushes to `patches/**`. It clones upstream fresh and checks `01` against the
 latest `windows/*` tag (AppImage gate), `01`+`02` on top (Flatpak gate), and
-both against the `wireapp:dev` tip as an early warning; it also checks that
-the latest tag has a matching `v*` release after a 24h grace period. A tag
+both against the `wireapp:dev` tip as an early warning; it also compares the
+toolchain signature (`tools/detect-toolchain.sh`: package manager, Node
+major, lockfile) between dev and the latest tag — a mismatch or an
+unsupported toolchain opens a `toolchain-drift` issue (early warning on dev,
+urgent on the tag) — and checks that the latest tag has a matching `v*`
+release after a 24h grace period. A tag
 failure opens/updates a single `patch-drift` issue (urgent), a dev-only
 failure opens it as an early warning, and a missing release without an open
 `build-failure` for the same tag opens a per-tag `release-missing` issue.
@@ -201,6 +214,7 @@ gh issue list --repo nichu42/wire-desktop-linux --label build-failure
 gh issue list --repo nichu42/wire-desktop-linux --label flatpak-failure
 gh issue list --repo nichu42/wire-desktop-linux --label flatpak-dependency
 gh issue list --repo nichu42/wire-desktop-linux --label patch-drift
+gh issue list --repo nichu42/wire-desktop-linux --label toolchain-drift
 gh issue list --repo nichu42/wire-desktop-linux --label release-missing
 ```
 
@@ -245,15 +259,19 @@ Do not prune releases; they are kept for rollback and version pinning.
   packaging fails.
 - **@electron/fuses**: upstream pin (`1.8.x`).
 - **App dependencies**: upstream's tested set; never auto-bump them.
-- Apply overrides with
-  `npm pkg set devDependencies.electron=<v> devDependencies.electron-builder=<v> devDependencies.@electron/fuses=<v>`,
-  then `npm install --package-lock-only --ignore-scripts` and `npm ci`. For
-  the AppImage, `postinstall: npm run configure` must run; it fetches the
-  production config and icons. The Flatpak runs the lockfile-only update
-  during `tools/flatpak-prepare.sh`, generates offline sources with
-  `flatpak-node-generator` (npm mode), replaces `postinstall` with the
-  pinned offline config sources, and runs `npm ci --offline
-  --ignore-scripts` offline.
+- Apply overrides with the detected package manager (`tools/detect-toolchain.sh`):
+  npm — `npm pkg set devDependencies.electron=<v> devDependencies.electron-builder=<v> devDependencies.@electron/fuses=<v>`,
+  then `npm install --package-lock-only --ignore-scripts` and `npm ci`;
+  Yarn Berry — `yarn up electron@<v> electron-builder@<v> @electron/fuses@<v>`,
+  then `yarn install --immutable`. For the AppImage, `postinstall: npm run
+  configure` (resp. `yarn configure`) must run; it fetches the production
+  config and icons. The Flatpak runs the lockfile-only update during
+  `tools/flatpak-prepare.sh`, generates offline sources with
+  `flatpak-node-generator` in the matching mode, replaces `postinstall` with
+  the pinned offline config sources, and installs offline (`npm ci
+  --offline --ignore-scripts` resp. Yarn Berry offline install). Unknown
+  toolchains fail closed; extend detection (and canary both a new-toolchain
+  and an old-toolchain tag) instead of pinning tools in the workflows.
   - **Flatpak runtime/SDK:** `tools/flatpak-resolve.sh` resolves the newest
     compatible Freedesktop runtime + `Electron2.BaseApp` branch and newest
     active LTS Node SDK extension on Flathub (`RUNTIME_VERSION` /
@@ -334,6 +352,12 @@ Gear Lever; do not use both for the same install.
   no longer applies to the latest tag (urgent) or only to `dev` (early
   warning). Fix the patch, push; the health check closes the issue. Ignore
   the fork `ahead/behind` banner on its own.
+- **Toolchain-drift issue**: `upstream-health` files it when the dev (or
+  tag) toolchain signature (package manager, Node major, lockfile) differs
+  or is unsupported. If supported (npm/Yarn Berry), just canary both an
+  old-toolchain and a new-toolchain tag with `publish=false`; if
+  unsupported, extend `tools/detect-toolchain.sh` and the per-manager
+  branches, then canary both. The issue closes when signatures match again.
 - **Release-missing issue**: the latest `windows/*` tag has no `v*` release
   after 24h and no open `build-failure` tracks it. Check the schedules are
   enabled, then force-rebuild the tag for AppImage and Flatpak.

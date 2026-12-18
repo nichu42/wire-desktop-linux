@@ -8,7 +8,8 @@
 // Usage:
 //   node tools/flatpak-render-manifest.mjs \
 //     --tag windows/3.47.5383 --commit <sha> --version 3.47.5383 --build 5383 \
-//     --electron 43.10.1 --config-url <url> --config-sha256 <sha> \
+//     --electron 43.10.1 --package-manager npm --config-url <url> \
+//     --config-sha256 <sha> \
 //     --runtime 26.08 --base 26.08 --node 26 [--date YYYY-MM-DD] \
 //     [--release-tag v3.47.5383-r1] \
 //     [--output flatpak/io.github.nichu42.wire-desktop-linux.yml]
@@ -35,7 +36,7 @@ for (let index = 0; index < args.length; index += 1) {
   index += 1;
 }
 
-const required = ['tag', 'commit', 'version', 'build', 'electron', 'config-url', 'config-sha256', 'runtime', 'base', 'node'];
+const required = ['tag', 'commit', 'version', 'build', 'electron', 'package-manager', 'config-url', 'config-sha256', 'runtime', 'base', 'node'];
 for (const key of required) {
   if (!options[key]) {
     throw new Error(`Missing required option --${key}`);
@@ -47,6 +48,59 @@ for (const key of required) {
 if (!options['release-tag']) {
   options['release-tag'] = `v${options.version}`;
 }
+
+// Package-manager-specific manifest blocks. Upstream has used Yarn Berry
+// (<= 3.46) and npm (>= 3.47); select by the detected toolchain instead of
+// hardcoding one. Unsupported managers must be rejected by the caller
+// (tools/detect-toolchain.sh / flatpak-prepare.sh) before rendering.
+const packageManager = options['package-manager'];
+const packageManagerVersion = options['package-manager-version'] || '';
+if (!['npm', 'yarn'].includes(packageManager)) {
+  throw new Error(`Unsupported --package-manager: ${packageManager} (expected npm or yarn)`);
+}
+if (packageManager === 'yarn' && !packageManagerVersion) {
+  throw new Error('Missing --package-manager-version for yarn builds');
+}
+const yarnBin = `.yarn/releases/yarn-${packageManagerVersion}.cjs`;
+const pmBlocks = {
+  npm: {
+    lockfile: 'package-lock.json',
+    env: [
+      '        npm_config_cache: /run/build/wire-desktop/flatpak-node/npm-cache',
+      "        npm_config_offline: 'true'",
+    ].join('\n'),
+    install: [
+      '      - npm ci --offline --ignore-scripts --no-audit --no-fund',
+      '      - node node_modules/electron/install.js',
+    ].join('\n'),
+    build: [
+      '      - npm run build:prepare',
+      '      - ./node_modules/.bin/electron-builder --linux --dir --x64 --config tools/electron-builder-flatpak.config.cjs',
+    ].join('\n'),
+  },
+  yarn: {
+    lockfile: 'yarn.lock',
+    env: [
+      '        YARN_GLOBAL_FOLDER: /run/build/wire-desktop/flatpak-node/yarn-berry',
+      "        YARN_ENABLE_GLOBAL_CACHE: '0'",
+      "        YARN_ENABLE_INLINE_BUILDS: '1'",
+      "        YARN_ENABLE_TELEMETRY: '0'",
+      "        YARN_ENABLE_NETWORK: '0'",
+      "        npm_config_offline: 'true'",
+    ].join('\n'),
+    install: [
+      `      - node ${yarnBin} plugin import /run/build/wire-desktop/flatpak-node/flatpak-yarn.js`,
+      `      - node ${yarnBin} convertToZip ${yarnBin}`,
+      `      - node ${yarnBin} install --immutable --mode=skip-build`,
+      '      - node node_modules/electron/install.js',
+    ].join('\n'),
+    build: [
+      `      - node ${yarnBin} build:prepare`,
+      `      - node ${yarnBin} electron-builder --linux --dir --x64 --config tools/electron-builder-flatpak.config.cjs`,
+    ].join('\n'),
+  },
+};
+const pm = pmBlocks[packageManager];
 
 const values = {
   RUNTIME_VERSION: options.runtime,
@@ -61,6 +115,10 @@ const values = {
   ELECTRON_VERSION: options.electron,
   CONFIG_URL: options['config-url'],
   CONFIG_SHA256: options['config-sha256'],
+  LOCKFILE: pm.lockfile,
+  PM_ENV: pm.env,
+  INSTALL_COMMANDS: pm.install,
+  BUILD_COMMANDS: pm.build,
 };
 
 let manifest = fs.readFileSync(templatePath, 'utf8');

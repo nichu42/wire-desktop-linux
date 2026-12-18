@@ -5,7 +5,8 @@ the AppImage. It is distributed from a **signed third-party Flatpak repository
 on GitHub Pages**; Flathub is intentionally not used.
 
 The Flatpak is a source build: `flatpak-builder` clones the upstream release
-tag, applies the Linux runtime patches, installs offline npm/Electron sources,
+tag, applies the Linux runtime patches, installs offline package sources
+(npm or Yarn Berry, as detected from upstream by `tools/detect-toolchain.sh`),
 runs electron-builder in `--dir` mode, and packages the unpacked application.
 It is not a repack of the AppImage or a `.deb`.
 
@@ -64,9 +65,10 @@ updated via `flatpak update --user`.
 
 ## Build locally
 
-Requirements: Flatpak, `flatpak-builder`, `flatpak-node-generator`, Node 26
-(upstream's `.nvmrc`, with its bundled npm 11), `jq`, `curl`, `git`, `patch`,
-and the active Freedesktop runtime/SDK/BaseApp
+Requirements: Flatpak, `flatpak-builder`, `flatpak-node-generator`, Node and
+npm matching upstream's detected toolchain (currently Node 26 with bundled
+npm 11 for >= 3.47; Node 22 for the Yarn Berry tags <= 3.46), `jq`, `curl`,
+`git`, `patch`, and the active Freedesktop runtime/SDK/BaseApp
 resolved by `tools/flatpak-resolve.sh` (e.g. `26.08`).
 
 ```sh
@@ -93,17 +95,19 @@ xvfb-run -a tools/smoke-test-flatpak.sh io.github.nichu42.wire-desktop-linux
 ```
 
 `tools/flatpak-prepare.sh` writes `flatpak/generated-sources.json`,
-`flatpak/package.json`, `flatpak/package-lock.json`, `flatpak/prepared.json`
-and the rendered `flatpak/<app-id>.yml`; all five are generated and ignored
-by Git.
+`flatpak/package.json`, the detected lockfile (`package-lock.json` or
+`yarn.lock`), `flatpak/prepared.json` and the rendered
+`flatpak/<app-id>.yml`; all five are generated and ignored by Git.
 
 The build uses the same Electron, `electron-builder` and `@electron/fuses`
 dependency policy as the AppImage (`tools/resolve-deps.sh`).
-`tools/flatpak-prepare.sh` pins the target versions in the working
-`package.json` with `npm pkg set` and updates `package-lock.json` with
-`npm install --package-lock-only`, then feeds that lockfile to
-`flatpak-node-generator` (npm mode), so `flatpak-builder` still runs
-`npm ci --offline --ignore-scripts` completely offline.
+`tools/flatpak-prepare.sh` detects upstream's package manager
+(`tools/detect-toolchain.sh`), pins the target versions in the working
+`package.json` and updates the lockfile with that manager
+(`npm install --package-lock-only` resp. `yarn up --mode=update-lockfile`),
+then feeds the lockfile to `flatpak-node-generator` in the matching mode,
+so `flatpak-builder` still installs completely offline
+(`npm ci --offline --ignore-scripts` resp. Yarn Berry offline install).
 
 ## Signing and publishing
 
