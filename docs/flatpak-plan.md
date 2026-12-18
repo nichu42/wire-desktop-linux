@@ -43,7 +43,7 @@ rewrite of the build.
   upstream Linux runtime behavior, the Flatpak autostart menu adjustment and
   the `/run/host/etc` managed-config fallback.
 - `tools/flatpak-prepare.sh` — resolves the tag, pins the production config,
-  generates offline Yarn/Electron sources and renders the manifest.
+  generates offline npm/Electron sources and renders the manifest.
 - `tools/flatpak-repo.sh` — exports and signs the OSTree repository, refreshes
   static deltas and creates a bundle.
 - `tools/assert-flatpak.mjs` — fails the build if the installed `/app` tree does

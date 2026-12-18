@@ -5,7 +5,7 @@ the AppImage. It is distributed from a **signed third-party Flatpak repository
 on GitHub Pages**; Flathub is intentionally not used.
 
 The Flatpak is a source build: `flatpak-builder` clones the upstream release
-tag, applies the Linux runtime patches, installs offline Yarn/Electron sources,
+tag, applies the Linux runtime patches, installs offline npm/Electron sources,
 runs electron-builder in `--dir` mode, and packages the unpacked application.
 It is not a repack of the AppImage or a `.deb`.
 
@@ -64,8 +64,9 @@ updated via `flatpak update --user`.
 
 ## Build locally
 
-Requirements: Flatpak, `flatpak-builder`, `flatpak-node-generator`, Node 22+,
-`jq`, `curl`, `git`, `patch`, and the active Freedesktop runtime/SDK/BaseApp
+Requirements: Flatpak, `flatpak-builder`, `flatpak-node-generator`, Node 26
+(upstream's `.nvmrc`, with its bundled npm 11), `jq`, `curl`, `git`, `patch`,
+and the active Freedesktop runtime/SDK/BaseApp
 resolved by `tools/flatpak-resolve.sh` (e.g. `26.08`).
 
 ```sh
@@ -92,15 +93,17 @@ xvfb-run -a tools/smoke-test-flatpak.sh io.github.nichu42.wire-desktop-linux
 ```
 
 `tools/flatpak-prepare.sh` writes `flatpak/generated-sources.json`,
-`flatpak/package.json`, `flatpak/yarn.lock`, `flatpak/prepared.json` and the
-rendered `flatpak/<app-id>.yml`; all five are generated and ignored by Git.
+`flatpak/package.json`, `flatpak/package-lock.json`, `flatpak/prepared.json`
+and the rendered `flatpak/<app-id>.yml`; all five are generated and ignored
+by Git.
 
 The build uses the same Electron, `electron-builder` and `@electron/fuses`
 dependency policy as the AppImage (`tools/resolve-deps.sh`).
-`tools/flatpak-prepare.sh` updates the working `package.json`/`yarn.lock` with
-`yarn up --mode=update-lockfile` and feeds that lockfile to
-`flatpak-node-generator`, so `flatpak-builder` still runs
-`yarn install --immutable` completely offline.
+`tools/flatpak-prepare.sh` pins the target versions in the working
+`package.json` with `npm pkg set` and updates `package-lock.json` with
+`npm install --package-lock-only`, then feeds that lockfile to
+`flatpak-node-generator` (npm mode), so `flatpak-builder` still runs
+`npm ci --offline --ignore-scripts` completely offline.
 
 ## Signing and publishing
 

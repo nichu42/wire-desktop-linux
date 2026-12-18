@@ -50,7 +50,6 @@ module.exports = {
     // dependencies.
     // Root-relative excludes only: never strip matching directories from
     // node_modules (e.g. @wireapp/commons/lib/config).
-    '!.yarn{,/**}',
     '!electron/src{,/**}',
     '!electron/renderer/src{,/**}',
     '!bin{,/**}',

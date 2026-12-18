@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Upstream tag (e.g. windows/3.46.5382); empty = latest'
+        description: 'Upstream tag (e.g. windows/3.47.5383); empty = latest'
         required: false
         type: string
       electron:
@@ -230,29 +230,42 @@ jobs:
             echo "::warning::Linux runtime patch did not apply; building upstream Linux behaviour."
           fi
 
+      - name: Verify upstream uses npm
+        run: |
+          set -euo pipefail
+          if ! jq -e '.packageManager | test("^npm@")' src/package.json >/dev/null; then
+            echo "::error::Upstream $TAG does not pin npm in packageManager; this pipeline supports npm-based upstream releases (>= windows/3.47.5383, Node 26) only."
+            exit 1
+          fi
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: src/.node-version
-
-      - name: Enable corepack
-        run: corepack enable
+          node-version-file: src/.nvmrc
+          cache: npm
+          cache-dependency-path: src/package-lock.json
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            src/.yarn/cache
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ runner.os }}-${{ needs.resolve.outputs.electron }}-${{ hashFiles('src/yarn.lock') }}
+          key: ${{ runner.os }}-${{ needs.resolve.outputs.electron }}-${{ hashFiles('src/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-${{ needs.resolve.outputs.electron }}-
 
       - name: Override dependency versions
+        env:
+          # Playwright browsers are only needed for the e2e suite, which this
+          # pipeline never runs; skip the download in its postinstall.
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 'true'
         run: |
           set -euo pipefail
           cd src
-          yarn up "electron@$ELECTRON" "electron-builder@$BUILDER" "@electron/fuses@$FUSES"
-          yarn install --immutable
+          npm pkg set "devDependencies.electron=$ELECTRON" \
+            "devDependencies.electron-builder=$BUILDER" \
+            "devDependencies.@electron/fuses=$FUSES"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
           installed=$(node -p "require('./node_modules/electron/package.json').version")
           if [ "$installed" != "$ELECTRON" ]; then
             echo "Installed Electron $installed, expected $ELECTRON" >&2
@@ -305,9 +318,9 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          if ! xvfb-run -a yarn test; then
+          if ! xvfb-run -a npm test; then
             echo "::warning::upstream test suite failed; retrying once for known UI-test flakes"
-            xvfb-run -a yarn test
+            xvfb-run -a npm test
           fi
 
       - name: Stamp production configuration
@@ -321,11 +334,13 @@ jobs:
 
       - name: Build AppImage (latest electron-builder, fallback upstream)
         working-directory: src
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 'true'
         run: |
           set -euo pipefail
           sed -i "s/@VERSION@/$VERSION/g; s/@DATE@/$(date -u +%F)/g" \
             resources/io.github.nichu42.WireDesktop.metainfo.xml
-          yarn build:prepare
+          npm run build:prepare
 
           revision_suffix="$REVISION"
           if [ "$revision_suffix" = "0" ]; then
@@ -333,14 +348,15 @@ jobs:
           fi
           build_appimage() {
             RELEASE_REVISION="$revision_suffix" \
-              yarn electron-builder --linux AppImage --x64 --config tools/electron-builder.config.cjs
+              ./node_modules/.bin/electron-builder --linux AppImage --x64 --config tools/electron-builder.config.cjs
           }
 
           if ! build_appimage; then
             current_builder=$(node -p "require('electron-builder/package.json').version")
             echo "::warning::electron-builder $current_builder failed; retrying with upstream $UPSTREAM_BUILDER"
-            yarn up "electron-builder@$UPSTREAM_BUILDER"
-            yarn install --immutable
+            npm pkg set "devDependencies.electron-builder=$UPSTREAM_BUILDER"
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            npm ci --no-audit --no-fund
             rm -rf wrap/dist
             build_appimage
           fi
@@ -402,7 +418,7 @@ jobs:
         run: |
           set -euo pipefail
           commit=$(cat .upstream-commit)
-          lock_hash=$(sha256sum yarn.lock | cut -d' ' -f1)
+          lock_hash=$(sha256sum package-lock.json | cut -d' ' -f1)
           jq -n \
             --arg schema "1" \
             --arg upstream_tag "$TAG" \
@@ -416,7 +432,7 @@ jobs:
             --arg revision "$REVISION" \
             --arg fingerprint "$FINGERPRINT" \
             --arg runtime_patch "$RUNTIME_APPLIED" \
-            --arg yarn_lock_sha256 "$lock_hash" \
+            --arg lockfile_sha256 "$lock_hash" \
             --arg electron_policy "$ELECTRON_POLICY" \
             --arg eol_escape "$EOL_ESCAPE" \
             --arg built_at "$(date -u +%FT%TZ)" \
@@ -434,7 +450,7 @@ jobs:
               revision: ($revision | tonumber),
               fingerprint: $fingerprint,
               runtime_patch: ($runtime_patch == "true"),
-              yarn_lock_sha256: $yarn_lock_sha256,
+              lockfile_sha256: $lockfile_sha256,
               electron_policy: $electron_policy,
               eol_escape: ($eol_escape == "true"),
               built_at: $built_at,
