@@ -291,9 +291,21 @@ jobs:
                 corepack enable
                 corepack prepare "$yarn_spec" --activate
               fi
+              if ! command -v yarn >/dev/null 2>&1 && [ -f ".yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs" ]; then
+                # Corepack is gone in Node >= 25; Berry projects commit
+                # their Yarn release, so shim `yarn` to it (cwd-local).
+                mkdir -p "$RUNNER_TEMP/yarn-bin/bin"
+                printf '#!/bin/sh\nexec node "$PWD/.yarn/releases/yarn-%s.cjs" "$@"\n' \
+                  "$PACKAGE_MANAGER_VERSION" > "$RUNNER_TEMP/yarn-bin/bin/yarn"
+                chmod +x "$RUNNER_TEMP/yarn-bin/bin/yarn"
+                echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH"
+                export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
+              fi
               if ! command -v yarn >/dev/null 2>&1; then
+                # Last resort (no corepack, no committed Yarn release).
                 # Install outside the project dir so its devEngines cannot
-                # reject the helper install; corepack is gone in Node >= 25.
+                # reject the helper install.
+                # zizmor: ignore[adhoc-packages]
                 (cd "$RUNNER_TEMP" && npm install --global --prefix "$RUNNER_TEMP/yarn-bin" "$yarn_spec")
                 echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH"
                 export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
