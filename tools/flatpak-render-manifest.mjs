@@ -7,10 +7,10 @@
 //
 // Usage:
 //   node tools/flatpak-render-manifest.mjs \
-//     --tag windows/3.46.5382 --commit <sha> --version 3.46.5382 --build 5382 \
-//     --electron 43.8.10 --yarn 3.3.1 --config-url <url> --config-sha256 <sha> \
+//     --tag windows/3.47.5383 --commit <sha> --version 3.47.5383 --build 5383 \
+//     --electron 43.10.1 --config-url <url> --config-sha256 <sha> \
 //     --runtime 26.08 --base 26.08 --node 26 [--date YYYY-MM-DD] \
-//     [--release-tag v3.46.5382-r1] \
+//     [--release-tag v3.47.5383-r1] \
 //     [--output flatpak/io.github.nichu42.wire-desktop-linux.yml]
 
 import fs from 'node:fs';
@@ -35,7 +35,7 @@ for (let index = 0; index < args.length; index += 1) {
   index += 1;
 }
 
-const required = ['tag', 'commit', 'version', 'build', 'electron', 'yarn', 'config-url', 'config-sha256', 'runtime', 'base', 'node'];
+const required = ['tag', 'commit', 'version', 'build', 'electron', 'config-url', 'config-sha256', 'runtime', 'base', 'node'];
 for (const key of required) {
   if (!options[key]) {
     throw new Error(`Missing required option --${key}`);
@@ -59,7 +59,6 @@ const values = {
   BUILD_NUMBER: options.build,
   BUILD_DATE: options.date || new Date().toISOString().slice(0, 10),
   ELECTRON_VERSION: options.electron,
-  YARN_VERSION: options.yarn,
   CONFIG_URL: options['config-url'],
   CONFIG_SHA256: options['config-sha256'],
 };

@@ -24,7 +24,7 @@ Wire*.flatpak
 /.flatpak-builder/
 /flatpak/generated-sources.json
 /flatpak/package.json
-/flatpak/yarn.lock
+/flatpak/package-lock.json
 /flatpak/prepared.json
 /flatpak/build/
 /flatpak/repo/

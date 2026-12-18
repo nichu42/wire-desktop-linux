@@ -48,7 +48,7 @@ if (!fs.existsSync(wireJsonPath)) {
   fail(`missing ${wireJsonPath}`);
 }
 if (!fs.existsSync(envPath)) {
-  fail(`missing ${envPath}; did "yarn configure" run?`);
+  fail(`missing ${envPath}; did "npm run configure" run?`);
 }
 
 const defaults = JSON.parse(fs.readFileSync(wireJsonPath, 'utf8'));

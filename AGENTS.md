@@ -43,9 +43,11 @@ Flatpak repository.
 5. Pin every third-party action to a full commit SHA. Dependabot updates them.
    Do not use `ubuntu-latest` for the artifact build; use explicit LTS labels.
 6. Do not commit override lockfiles or pin app dependencies in this repository. Resolve
-   Electron and electron-builder at build time with `yarn up`; never edit the
-   lockfile with `jq`, add a `resolutions` block, or use
-   `COREPACK_ENABLE_STRICT`/immutable-install environment hacks.
+   Electron and electron-builder at build time with `npm pkg set` +
+   `npm install --package-lock-only`, then `npm ci`; never edit the lockfile
+   with `jq` or add an `overrides` block. Upstream is npm-based since
+   `windows/3.47.5383` (Node 26, `.nvmrc`); the Yarn-based tags (<= 3.46) are
+   no longer buildable and the pipelines fail closed on them.
 7. Keep `@electron/fuses` at upstream's `1.8.x`. The 2.x `exports` map breaks
    upstream's `moduleResolution: node` typecheck.
 8. Do not put `--no-sandbox` in the desktop entry. electron-builder 26.18 adds
@@ -66,11 +68,11 @@ Flatpak repository.
     and smoke test. The AppImage keeps its best-effort patch behavior.
 14. The Flatpak follows the same Electron, `electron-builder` and
     `@electron/fuses` resolution policy as the AppImage (`tools/resolve-deps.sh`).
-    `tools/flatpak-prepare.sh` updates the working lockfile with `yarn up
-    --mode=update-lockfile` and generates offline sources with
-    `flatpak-node-generator` before `flatpak-builder` runs `yarn install
-    --immutable` offline; do not commit the generated `flatpak/package.json`
-    or `flatpak/yarn.lock`.
+    `tools/flatpak-prepare.sh` updates the working lockfile with
+    `npm install --package-lock-only` and generates offline sources with
+    `flatpak-node-generator` (npm mode) before `flatpak-builder` runs
+    `npm ci --offline --ignore-scripts` offline; do not commit the generated
+    `flatpak/package.json` or `flatpak/package-lock.json`.
 15. The Flatpak never passes `--no-sandbox`; it uses zypak from the Electron2
     BaseApp and the same fuses as the AppImage. Camera access goes through the
     XDG Camera portal with `WebRtcPipeWireCamera`; do not add `--device=all`.
@@ -244,12 +246,14 @@ Do not prune releases; they are kept for rollback and version pinning.
 - **@electron/fuses**: upstream pin (`1.8.x`).
 - **App dependencies**: upstream's tested set; never auto-bump them.
 - Apply overrides with
-  `yarn up electron@<v> electron-builder@<v> @electron/fuses@<v>`, then
-  `yarn install --immutable`. For the AppImage, `postinstall: yarn configure`
-  must run; it fetches the production config and icons. The Flatpak runs
-  `yarn up --mode=update-lockfile` during `tools/flatpak-prepare.sh`, generates
-  offline sources with `flatpak-node-generator`, replaces `postinstall` with the
-  pinned offline config sources, and runs `yarn install --immutable` offline.
+  `npm pkg set devDependencies.electron=<v> devDependencies.electron-builder=<v> devDependencies.@electron/fuses=<v>`,
+  then `npm install --package-lock-only --ignore-scripts` and `npm ci`. For
+  the AppImage, `postinstall: npm run configure` must run; it fetches the
+  production config and icons. The Flatpak runs the lockfile-only update
+  during `tools/flatpak-prepare.sh`, generates offline sources with
+  `flatpak-node-generator` (npm mode), replaces `postinstall` with the
+  pinned offline config sources, and runs `npm ci --offline
+  --ignore-scripts` offline.
   - **Flatpak runtime/SDK:** `tools/flatpak-resolve.sh` resolves the newest
     compatible Freedesktop runtime + `Electron2.BaseApp` branch and newest
     active LTS Node SDK extension on Flathub (`RUNTIME_VERSION` /
@@ -257,18 +261,19 @@ Do not prune releases; they are kept for rollback and version pinning.
 
 ## Local checks
 
-The build runs in CI; a full local build needs Node 22 (`.node-version`), the
-committed Yarn 3.3.1, Xvfb, `x11-utils`, `zsync`, `binutils` and `shellcheck`.
-The Flatpak build additionally needs Flatpak, `flatpak-builder`,
+The build runs in CI; a full local build needs Node 26 (upstream `.nvmrc`)
+with its bundled npm 11, Xvfb, `x11-utils`, `zsync`, `binutils` and
+`shellcheck`. The Flatpak build additionally needs Flatpak, `flatpak-builder`,
 `flatpak-node-generator`, `elfutils`, `dbus-x11`, `jq` and `patch`.
 
 ```bash
-node .yarn/releases/yarn-3.3.1.cjs install
+# in the src/ clone (see below), after applying the runtime patch:
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm ci --no-audit --no-fund
 ./node_modules/.bin/tsc --noEmit                     # typecheck
-xvfb-run -a yarn test                                # upstream suite
+xvfb-run -a npm test                                 # upstream suite
 node tools/stamp-config.mjs                          # BUILD_NUMBER required
-yarn build:prepare
-RELEASE_REVISION= yarn electron-builder --linux AppImage --x64 \
+npm run build:prepare
+RELEASE_REVISION= ./node_modules/.bin/electron-builder --linux AppImage --x64 \
   --config tools/electron-builder.config.cjs
 
 # Flatpak (writes generated sources and a rendered manifest)

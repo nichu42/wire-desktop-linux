@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Upstream tag (e.g. windows/3.46.5382); empty = latest'
+        description: 'Upstream tag (e.g. windows/3.47.5383); empty = latest'
         required: false
         type: string
       electron:
@@ -137,7 +137,7 @@ jobs:
               find flatpak patches tools .github/workflows/flatpak.yml -type f \
                 ! -path 'flatpak/io.github.nichu42.wire-desktop-linux.yml' \
                 ! -path 'flatpak/package.json' \
-                ! -path 'flatpak/yarn.lock' \
+                ! -path 'flatpak/package-lock.json' \
                 ! -name 'generated-sources.json' \
                 ! -name 'prepared.json' \
                 ! -path 'flatpak/build/*' \
@@ -249,9 +249,12 @@ jobs:
           pipx install "git+https://github.com/flatpak/flatpak-builder-tools.git@9d86d336a39b9af38b86f114b6ce5820fe260f91#subdirectory=node"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # Host Node/npm only drives tools/flatpak-prepare.sh (lockfile update and
+      # manifest rendering); use the resolved Node SDK major so the bundled
+      # npm satisfies upstream's devEngines (>=11.20 <12 for Node 26).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 'lts/*'
+          node-version: ${{ needs.resolve.outputs.node }}
 
       - name: Prepare offline sources and manifest
         run: |
