@@ -302,13 +302,11 @@ jobs:
                 export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
               fi
               if ! command -v yarn >/dev/null 2>&1; then
-                # Last resort (no corepack, no committed Yarn release).
-                # Install outside the project dir so its devEngines cannot
-                # reject the helper install.
-                # zizmor: ignore[adhoc-packages]
-                (cd "$RUNNER_TEMP" && npm install --global --prefix "$RUNNER_TEMP/yarn-bin" "$yarn_spec")
-                echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH"
-                export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
+                # No corepack and no committed Yarn release: fail closed
+                # rather than ad-hoc installing a package manager (zizmor
+                # adhoc-packages); upstream-health flags this as drift.
+                echo "::error::No yarn available: corepack missing and no committed .yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs in upstream" >&2
+                exit 1
               fi
               yarn up "electron@$ELECTRON" "electron-builder@$BUILDER" "@electron/fuses@$FUSES"
               yarn install --immutable
