@@ -43,6 +43,7 @@ on:
       - 'flatpak/**'
       - 'patches/**'
       - 'tools/resolve-deps.sh'
+      - 'tools/detect-toolchain.sh'
       - 'tools/flatpak-*'
       - 'tools/assert-flatpak.mjs'
       - 'tools/smoke-test-flatpak.sh'
@@ -138,6 +139,7 @@ jobs:
                 ! -path 'flatpak/io.github.nichu42.wire-desktop-linux.yml' \
                 ! -path 'flatpak/package.json' \
                 ! -path 'flatpak/package-lock.json' \
+                ! -path 'flatpak/yarn.lock' \
                 ! -name 'generated-sources.json' \
                 ! -name 'prepared.json' \
                 ! -path 'flatpak/build/*' \

@@ -4,9 +4,9 @@
 # Prepare a reproducible Flatpak source build using the same dependency policy
 # as the AppImage:
 #   - resolve the upstream tag, commit and target Electron/builder/fuses
-#   - update the upstream manifest/lockfile with `npm install --package-lock-only`
+#   - detect the upstream toolchain (npm or Yarn Berry) and update its lockfile
 #   - download the production config archive and pin its checksum
-#   - generate the offline npm/Electron sources
+#   - generate the offline package/Electron sources for the detected manager
 #   - render flatpak/<app-id>.yml from the template
 #
 # Usage:
@@ -139,27 +139,49 @@ if [ "${electron%%.*}" != "${upstream_electron%%.*}" ]; then
   eol_escape=true
 fi
 
-# Upstream >= windows/3.47.5383 pins npm (Node 26) instead of Yarn. Derive
-# the npm version from upstream's packageManager pin and fail closed on
-# anything else, rather than silently assuming a package manager.
-package_manager="$(jq -r '.packageManager // empty' "$tmp/upstream/package.json")"
-npm_version="${package_manager#npm@}"
-if [ -z "$npm_version" ] || [ "$package_manager" = "$npm_version" ]; then
-  echo "flatpak-prepare: upstream package.json has no npm packageManager pin (got '${package_manager:-none}'); expected an npm-based upstream release" >&2
+# Detect the upstream toolchain instead of assuming one package manager:
+# upstream has used Yarn Berry (<= 3.46) and npm (>= 3.47), and may swap
+# again. Unknown toolchains fail closed here; upstream-health flags the
+# drift on dev before it reaches a release tag.
+toolchain="$(bash "$ROOT/tools/detect-toolchain.sh" "$tmp/upstream")"
+package_manager="$(jq -r '.package_manager' <<<"$toolchain")"
+package_manager_version="$(jq -r '.package_manager_version' <<<"$toolchain")"
+lockfile="$(jq -r '.lockfile' <<<"$toolchain")"
+if [ "$(jq -r '.supported' <<<"$toolchain")" != true ]; then
+  echo "flatpak-prepare: upstream $TAG toolchain is not handled automatically: $(jq -r '.reason' <<<"$toolchain")" >&2
   exit 1
 fi
-npm_version="${npm_version%%+*}"
 
-# flatpak-node-generator's npm mode requires a lockfile generated without a
-# populated node_modules tree, so update package-lock.json only here.
-(
-  cd "$tmp/upstream"
-  npm pkg set \
-    "devDependencies.electron=$electron" \
-    "devDependencies.electron-builder=$builder" \
-    "devDependencies.@electron/fuses=$fuses"
-  npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-)
+case "$package_manager" in
+  npm)
+    # flatpak-node-generator's npm mode requires a lockfile generated
+    # without a populated node_modules tree, so update it lockfile-only.
+    (
+      cd "$tmp/upstream"
+      npm pkg set \
+        "devDependencies.electron=$electron" \
+        "devDependencies.electron-builder=$builder" \
+        "devDependencies.@electron/fuses=$fuses"
+      npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+    )
+    ;;
+  yarn)
+    yarn_bin=".yarn/releases/yarn-${package_manager_version}.cjs"
+    if [ ! -f "$tmp/upstream/$yarn_bin" ]; then
+      echo "flatpak-prepare: upstream has no $yarn_bin" >&2
+      exit 1
+    fi
+    (
+      cd "$tmp/upstream"
+      node "$yarn_bin" up --mode=update-lockfile \
+        "electron@$electron" "electron-builder@$builder" "@electron/fuses@$fuses"
+    )
+    ;;
+  *)
+    echo "flatpak-prepare: unsupported package manager: $package_manager" >&2
+    exit 1
+    ;;
+esac
 
 if ! jq -e \
   --arg e "$electron" \
@@ -167,13 +189,13 @@ if ! jq -e \
   --arg f "$fuses" \
   '.devDependencies.electron == $e and .devDependencies["electron-builder"] == $b and .devDependencies["@electron/fuses"] == $f' \
   "$tmp/upstream/package.json" >/dev/null; then
-  echo "flatpak-prepare: npm pkg set did not record expected devDependencies" >&2
+  echo "flatpak-prepare: lockfile update did not record expected devDependencies" >&2
   exit 1
 fi
 
 cp "$tmp/upstream/package.json" "$ROOT/flatpak/package.json"
-cp "$tmp/upstream/package-lock.json" "$ROOT/flatpak/package-lock.json"
-lockfile_sha256="$(sha256sum "$ROOT/flatpak/package-lock.json" | cut -d' ' -f1)"
+cp "$tmp/upstream/$lockfile" "$ROOT/flatpak/$lockfile"
+lockfile_sha256="$(sha256sum "$ROOT/flatpak/$lockfile" | cut -d' ' -f1)"
 
 config_spec="$(jq -r '.dependencies["wire-web-config-production"] // empty' "$tmp/upstream/app-config/package.json")"
 if [ -z "$config_spec" ]; then
@@ -192,8 +214,8 @@ config_url="${config_repo}/archive/${config_ref}.tar.gz"
 curl -fsSL "$config_url" -o "$tmp/config.tar.gz"
 config_sha256="$(sha256sum "$tmp/config.tar.gz" | cut -d' ' -f1)"
 
-flatpak-node-generator npm --no-playwright-browsers \
-  "$ROOT/flatpak/package-lock.json" -o "$ROOT/flatpak/generated-sources.json"
+flatpak-node-generator "$package_manager" --no-playwright-browsers \
+  "$ROOT/flatpak/$lockfile" -o "$ROOT/flatpak/generated-sources.json"
 
 render_args=(
   --tag "$TAG"
@@ -202,6 +224,8 @@ render_args=(
   --release-tag "$RELEASE_TAG"
   --build "$BUILD"
   --electron "$electron"
+  --package-manager "$package_manager"
+  --package-manager-version "$package_manager_version"
   --runtime "$RUNTIME_VERSION"
   --base "$BASE_VERSION"
   --node "$NODE_VERSION"
@@ -231,7 +255,8 @@ jq -n \
   --arg electron_policy "$ELECTRON_POLICY" \
   --arg builder_policy "$BUILDER_POLICY" \
   --arg lockfile_sha256 "$lockfile_sha256" \
-  --arg npm "$npm_version" \
+  --arg package_manager "$package_manager" \
+  --arg package_manager_version "$package_manager_version" \
   --arg runtime "$RUNTIME_VERSION" \
   --arg base "$BASE_VERSION" \
   --arg node "$NODE_VERSION" \
@@ -256,7 +281,8 @@ jq -n \
     electron_policy: $electron_policy,
     builder_policy: $builder_policy,
     lockfile_sha256: $lockfile_sha256,
-    npm: $npm,
+    package_manager: $package_manager,
+    package_manager_version: $package_manager_version,
     runtime: $runtime,
     base: $base,
     node: $node,

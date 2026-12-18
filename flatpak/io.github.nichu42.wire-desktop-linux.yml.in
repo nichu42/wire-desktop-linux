@@ -52,8 +52,7 @@ modules:
       env:
         XDG_CACHE_HOME: /run/build/wire-desktop/flatpak-node/cache
         ELECTRON_CACHE: /run/build/wire-desktop/flatpak-node/cache/electron
-        npm_config_cache: /run/build/wire-desktop/flatpak-node/npm-cache
-        npm_config_offline: 'true'
+@PM_ENV@
         APP_ID: io.github.nichu42.wire-desktop-linux
         APP_VERSION: '@APP_VERSION@'
         BUILD_NUMBER: '@BUILD_NUMBER@'
@@ -71,14 +70,14 @@ modules:
 
       # Apply the prepared Electron/electron-builder/fuses lockfile overrides.
       - cp ../overrides/package.json package.json
-      - cp ../overrides/package-lock.json package-lock.json
+      - cp ../overrides/@LOCKFILE@ @LOCKFILE@
 
       # Build tooling is kept outside the upstream tree in this repository.
       - cp -a ../tools tools
       - cp ../flatpak/electron-builder.config.cjs tools/electron-builder-flatpak.config.cjs
 
-      # Offline replacement for `npm run configure`: copy the pinned production
-      # config and icons instead of fetching them at build time.
+      # Offline replacement for the postinstall configure hook: copy the
+      # pinned production config and icons instead of fetching them.
       - mkdir -p electron/img resources/icons
       - cp -a ../config/wire-desktop/content/image/. electron/img/
       - cp ../config/wire-desktop/content/image/logo/256x256.png resources/icons/256x256.png
@@ -88,24 +87,20 @@ modules:
       - cp ../config/wire-desktop/content/image/logo/logo.ico electron/img/logo.ico
       - cp ../config/wire-desktop/.env.defaults .env.defaults
 
-      # `postinstall: npm run configure` needs the network. The config files
+      # The postinstall configure hook needs the network. The config files
       # are already in place, so remove the hook for this build only.
       - >-
         node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));delete p.scripts.postinstall;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
 
-      # Install entirely from the npm cache seeded by the generated sources.
-      # --ignore-scripts mirrors the old Yarn --mode=skip-build: no install
-      # script may touch the network; Electron's binary is installed next,
-      # from the cache the generator populated.
-      - npm ci --offline --ignore-scripts --no-audit --no-fund
-      - node node_modules/electron/install.js
+      # Install entirely from the cache seeded by the generated sources
+      # (block selected by package manager at render time; no install script
+      # may touch the network, and Electron's binary is installed from the
+      # cache the generator populated).
+@INSTALL_COMMANDS@
 
       # Production config and the renderer/main bundles.
       - node tools/stamp-config.mjs
-      - npm run build:prepare
-
-      # Package the unpacked app only; AppImage/Flatpak targets are not used.
-      - ./node_modules/.bin/electron-builder --linux --dir --x64 --config tools/electron-builder-flatpak.config.cjs
+@BUILD_COMMANDS@
 
       # Install the application and Flatpak metadata.
       - install -Dm755 ../flatpak/wire-desktop-flatpak.sh /app/bin/wire-desktop-flatpak
@@ -165,7 +160,7 @@ modules:
         path: package.json
         dest: overrides
       - type: file
-        path: package-lock.json
+        path: @LOCKFILE@
         dest: overrides
 
       - type: archive

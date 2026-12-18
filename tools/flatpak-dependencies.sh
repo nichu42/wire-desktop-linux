@@ -94,7 +94,7 @@ fi
 
 upstream_electron="$(jq -r '.devDependencies.electron // empty' "$tmp/package.json")"
 upstream_builder="$(jq -r '.devDependencies["electron-builder"] // empty' "$tmp/package.json")"
-npm_pin="$(jq -r '.packageManager // empty' "$tmp/package.json" | sed -n 's/^npm@//p')"
+pm_pin="$(jq -r '.packageManager // empty' "$tmp/package.json")"
 
 findings=()
 notes=()
@@ -254,7 +254,7 @@ fi
   echo "| --- | --- | --- | --- |"
   echo "| Electron | \`${electron:-unknown}\` (upstream \`${upstream_electron:-unknown}\`) | \`${latest_electron:-unknown}\`; oldest supported: \`${oldest_supported:-unknown}\` | $electron_status |"
   echo "| electron-builder | \`${builder:-unknown}\` (upstream \`${upstream_builder:-unknown}\`) | \`latest\` policy | ℹ️ policy |"
-  echo "| npm | \`${npm_pin:-unknown}\` | build-time pin | ℹ️ upstream |"
+  echo "| Package manager | \`${pm_pin:-unknown}\` | build-time pin | ℹ️ upstream |"
   echo "| Freedesktop runtime | \`$RUNTIME_VERSION\` | newest on Flathub: \`${newest_runtime:-unknown}\` | $runtime_status |"
   echo "| Electron2 BaseApp | \`$RUNTIME_VERSION\` | branch on Flathub | $base_status |"
   echo "| Node SDK extension | \`node$NODE_VERSION\` | newest on Flathub: \`${newest_node:+node$newest_node}\`${node_eol:+; EOL $node_eol} | $node_status |"

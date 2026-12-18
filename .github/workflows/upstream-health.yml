@@ -125,7 +125,22 @@ jobs:
           # Flatpak applies 01 then 02 and fails closed.
           tag01=ok; tag02=ok; dev01=ok; dev02=ok
 
+          toolchain_sig() {
+            local json
+            if json="$(bash "$GITHUB_WORKSPACE/tools/detect-toolchain.sh" "$work/upstream" 2>/dev/null)"; then
+              printf '%s|node%s|%s|supported=%s' \
+                "$(jq -r '.package_manager' <<<"$json")" \
+                "$(jq -r '.node_major' <<<"$json")" \
+                "$(jq -r '.lockfile' <<<"$json")" \
+                "$(jq -r '.supported' <<<"$json")"
+            else
+              printf 'unknown|node|unknown|supported=false'
+            fi
+          }
+
           git -C "$work/upstream" checkout -q "$TAG"
+          tag_toolchain="$(toolchain_sig)"
+          printf 'TOOLCHAIN tag (%s): %s\n' "$TAG" "$tag_toolchain" >> "$report"
           check_one "$TAG" "$patch01" "tag01" || tag01=fail
           # Apply 01 for real so 02 is tested on top, as the Flatpak build does.
           if [ "$tag01" = ok ] && stage_01; then
@@ -142,6 +157,8 @@ jobs:
           git -C "$work/upstream" clean -qdff
 
           git -C "$work/upstream" checkout -q "$DEV_SHA"
+          dev_toolchain="$(toolchain_sig)"
+          printf 'TOOLCHAIN dev (%s): %s\n' "$DEV_SHA" "$dev_toolchain" >> "$report"
           check_one "dev@$DEV_SHA" "$patch01" "dev01" || dev01=fail
           if [ "$dev01" = ok ] && stage_01; then
             check_one "dev@$DEV_SHA+01" "$patch02" "dev02" || dev02=fail
@@ -165,6 +182,19 @@ jobs:
             patch_dev_status=current
           else
             patch_dev_status=drift
+          fi
+
+          # Toolchain drift: signature is pm|node-major|lockfile. A dev/tag
+          # mismatch is an early warning (the pipelines adapt to npm/Yarn
+          # automatically, so only a signature change needs attention);
+          # an unsupported toolchain on the tag fails closed in the builds.
+          toolchain_status=ok
+          if [ "${tag_toolchain##*supported=}" != true ]; then
+            toolchain_status=tag-unsupported
+          elif [ "${dev_toolchain##*supported=}" != true ]; then
+            toolchain_status=dev-unsupported
+          elif [ "${tag_toolchain%|supported=*}" != "${dev_toolchain%|supported=*}" ]; then
+            toolchain_status=dev-drift
           fi
 
           # Release check: the newest upstream tag should have a matching
@@ -205,6 +235,9 @@ jobs:
             echo "dev01=$dev01"
             echo "dev02=$dev02"
             echo "release_status=$release_status"
+            echo "toolchain_status=$toolchain_status"
+            echo "toolchain_tag=$tag_toolchain"
+            echo "toolchain_dev=$dev_toolchain"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -212,6 +245,7 @@ jobs:
             echo "- Patch on \`$TAG\`: 01=\`$tag01\`, 02-on-01=\`$tag02\` → \`$patch_tag_status\`"
             echo "- Patch on dev \`$DEV_SHA\`: 01=\`$dev01\`, 02-on-01=\`$dev02\` → \`$patch_dev_status\`"
             echo "- Release: \`$release_status\` ($release_detail)"
+            echo "- Toolchain tag: \`$tag_toolchain\`; dev: \`$dev_toolchain\` → \`$toolchain_status\`"
             echo
             echo "<details><summary>Patch check log</summary>"
             echo
@@ -288,6 +322,78 @@ jobs:
               --title "Linux runtime patch needs refresh" \
               --body "$body" \
               --label patch-drift
+          fi
+
+      - name: Manage toolchain-drift issue
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          DEV_SHA: ${{ steps.resolve.outputs.dev_sha }}
+          TOOLCHAIN_STATUS: ${{ steps.health.outputs.toolchain_status }}
+          TOOLCHAIN_TAG: ${{ steps.health.outputs.toolchain_tag }}
+          TOOLCHAIN_DEV: ${{ steps.health.outputs.toolchain_dev }}
+        run: |
+          set -euo pipefail
+
+          gh label create toolchain-drift \
+            --color D87600 \
+            --description "Upstream toolchain (Node/package manager) is changing" >/dev/null 2>&1 || true
+
+          if [ "$TOOLCHAIN_STATUS" = ok ]; then
+            gh issue list --label toolchain-drift --state open --json number \
+              --jq '.[].number' | while read -r number; do
+              [ -n "$number" ] || continue
+              gh issue close "$number" \
+                --comment "Upstream toolchains match again (tag: $TOOLCHAIN_TAG): $RUN_URL"
+            done
+            exit 0
+          fi
+
+          case "$TOOLCHAIN_STATUS" in
+            tag-unsupported)
+              severity="urgent: the latest tag uses a toolchain the pipelines cannot handle yet; scheduled builds fail closed at toolchain detection"
+              ;;
+            dev-unsupported)
+              severity="early warning: dev already uses a toolchain the pipelines cannot handle; extend detection before it reaches a release tag"
+              ;;
+            *)
+              severity="early warning: dev toolchain differs from the latest tag; pipelines adapt to npm/Yarn automatically, but re-canary both tags to verify the new path"
+              ;;
+          esac
+
+          body="$(cat <<EOF
+          The upstream toolchain check found a change.
+
+          - Severity: $severity
+          - Tag toolchain: \`$TOOLCHAIN_TAG\`
+          - Dev toolchain: \`$TOOLCHAIN_DEV\`
+          - Status: \`$TOOLCHAIN_STATUS\`
+          - Upstream tag: $TAG
+          - Dev tip: $DEV_SHA
+          - Run: $RUN_URL
+
+          The pipelines detect the toolchain at build time
+          (\`tools/detect-toolchain.sh\`: Node version file, package manager,
+          lockfile) and adapt between npm and Yarn Berry automatically.
+          If the new toolchain is supported, just verify with canaries on
+          both the old and new upstream tags (\`publish=false\`). If it is
+          unsupported, extend \`tools/detect-toolchain.sh\` plus the
+          per-manager branches in \`build-linux.yml\`,
+          \`tools/flatpak-prepare.sh\` and
+          \`tools/flatpak-render-manifest.mjs\`, then canary both tags.
+          EOF
+          )"
+
+          existing="$(gh issue list --label toolchain-drift --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" \
+              --title "Upstream toolchain drift needs attention" \
+              --body "$body"
+            gh issue comment "$existing" --body "Still drifting (status: $TOOLCHAIN_STATUS): $RUN_URL"
+          else
+            gh issue create \
+              --title "Upstream toolchain drift needs attention" \
+              --body "$body" \
+              --label toolchain-drift
           fi
 
       - name: Manage release-missing issue
