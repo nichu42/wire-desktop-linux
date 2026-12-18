@@ -1,5 +1,5 @@
 diff --git a/electron/src/managed/backends/linux.ts b/electron/src/managed/backends/linux.ts
-index 1fb84bc..adcaa4d 100644
+index 1fb84bc1..adcaa4d7 100644
 --- a/electron/src/managed/backends/linux.ts
 +++ b/electron/src/managed/backends/linux.ts
 @@ -24,18 +24,32 @@ import {APPLOCK_OVERRIDE_KEY, LINUX_MANAGED_CONFIG_PATH} from '../constants';
@@ -44,33 +44,33 @@ index 1fb84bc..adcaa4d 100644
 +  return false;
  }
 diff --git a/electron/src/menu/system.test.main.ts b/electron/src/menu/system.test.main.ts
-index b9f746b..3e9143e 100644
+index c6c0d311..8328163d 100644
 --- a/electron/src/menu/system.test.main.ts
 +++ b/electron/src/menu/system.test.main.ts
-@@ -27,6 +27,7 @@
-
+@@ -32,6 +32,7 @@ import en from '../locale/en-US.json';
  import * as EnvironmentUtil from '../runtime/EnvironmentUtil';
+ import type {WebViewIpcEvent} from '../runtime/webViewIpcAuthorization';
  import {config} from '../settings/config';
-+import * as locale from '../locale';
-
++import * as flatpakLocale from '../locale';
+ 
  const supportedPlatforms = [
    {name: 'Windows', platform: {IS_WINDOWS: true, IS_MAC_OS: false, IS_LINUX: false}},
-@@ -108,6 +109,10 @@ describe('system menu shortcuts', () => {
+@@ -113,6 +114,10 @@ describe('system menu shortcuts', () => {
        assert.ok(actualAccelerators.includes('Ctrl+,'));
        assert.ok(actualAccelerators.includes('Ctrl+Alt+M'));
        assert.ok(actualAccelerators.includes('F11'));
 +      const linuxSubmenu = buildMenu.firstCall.args[0][0].submenu;
 +      assert.ok(Array.isArray(linuxSubmenu));
-+      const hasAutostartItem = linuxSubmenu.some(item => item.label === locale.getText('menuStartup'));
++      const hasAutostartItem = linuxSubmenu.some(item => item.label === flatpakLocale.getText('menuStartup'));
 +      assert.strictEqual(hasAutostartItem, !process.env.FLATPAK_ID);
        return;
      }
      assert.strictEqual(actualAccelerators.includes('Ctrl+Q'), false);
 diff --git a/electron/src/menu/system.ts b/electron/src/menu/system.ts
-index 1686290..8a1544d 100644
+index 70e3b24f..2e4115ae 100644
 --- a/electron/src/menu/system.ts
 +++ b/electron/src/menu/system.ts
-@@ -423,7 +423,7 @@ export function createMenu(isFullScreen: boolean, wallClock: WallClock): Menu {
+@@ -418,7 +418,7 @@ export function createMenu(isFullScreen: boolean, downloadLogArchive: LogArchive
      const linuxTemplate: MenuItemConstructorOptions = {
        label: `&${config.name}`,
        submenu: [
