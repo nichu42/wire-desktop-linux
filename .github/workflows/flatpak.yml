@@ -119,7 +119,6 @@ jobs:
           gh api "repos/wireapp/wire-desktop/contents/package.json?ref=$tag" --jq '.content' | base64 -d > "$tmp_pkg"
           deps="$(bash tools/resolve-deps.sh --package-json "$tmp_pkg" \
             --electron "$ELECTRON_POLICY" --builder "$BUILDER_POLICY")"
-          rm -f "$tmp_pkg"
           upstream_electron=$(jq -r '.upstream_electron' <<<"$deps")
           upstream_builder=$(jq -r '.upstream_builder' <<<"$deps")
           target_electron=$(jq -r '.electron' <<<"$deps")
@@ -129,28 +128,71 @@ jobs:
 
           flatpak_env="$(bash tools/flatpak-resolve.sh)"
           target_runtime=$(jq -r '.runtime' <<<"$flatpak_env")
+          target_base=$(jq -r '.base' <<<"$flatpak_env")
           target_node=$(jq -r '.node' <<<"$flatpak_env")
 
+          # Semantic fingerprint: hash the effective inputs that shape the
+          # Flatpak bundle, not every file under tools/. Inputs are the
+          # upstream tag, the resolved Electron/builder/fuses versions, the
+          # resolved runtime/BaseApp/Node branches, the detected toolchain
+          # output (not the detector's source) and the manifest template,
+          # packaging files and runtime patches that end up in the bundle.
+          # Gate-only scripts (assert/smoke/dependency-check), signing/repo
+          # tooling and AppImage-only inputs deliberately do not change the
+          # fingerprint, so they cannot force a no-op rebuild. Keep the file
+          # list in sync with the inputs the build job consumes.
+          marker_dir="$(mktemp -d)"
+          cp "$tmp_pkg" "$marker_dir/package.json"
+          rm -f "$tmp_pkg"
+          tree_paths="$(gh api "repos/wireapp/wire-desktop/git/trees/windows%2F${version}" \
+            --jq '.tree[].path')"
+          for f in .node-version .nvmrc; do
+            if grep -qx "$f" <<<"$tree_paths"; then
+              gh api "repos/wireapp/wire-desktop/contents/$f?ref=$tag" \
+                --jq '.content' | base64 -d > "$marker_dir/$f"
+            fi
+          done
+          for f in package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do
+            if grep -qx "$f" <<<"$tree_paths"; then
+              : > "$marker_dir/$f"
+            fi
+          done
+          toolchain="$(bash tools/detect-toolchain.sh "$marker_dir")"
+          rm -rf "$marker_dir"
+          toolchain_inputs="$(jq -c '{package_manager, package_manager_version,
+            node_version_file, node_version, lockfile, inferred}' <<<"$toolchain")"
+
+          fingerprint_files=(
+            patches/01-linux-runtime.patch
+            patches/02-flatpak-runtime.patch
+            flatpak/io.github.nichu42.wire-desktop-linux.yml.in
+            flatpak/io.github.nichu42.wire-desktop-linux.desktop
+            flatpak/io.github.nichu42.wire-desktop-linux.metainfo.xml
+            flatpak/electron-builder.config.cjs
+            flatpak/wire-desktop-flatpak.sh
+            tools/flatpak-prepare.sh
+            tools/flatpak-render-manifest.mjs
+            tools/stamp-config.mjs
+            tools/electron-builder.config.cjs
+            tools/after-pack.cjs
+          )
           fingerprint=$(
             {
-              printf 'app_id=%s\nruntime=%s\nnode=%s\n' \
-                "$APP_ID" "$target_runtime" "$target_node"
-              find flatpak patches tools .github/workflows/flatpak.yml -type f \
-                ! -path 'flatpak/io.github.nichu42.wire-desktop-linux.yml' \
-                ! -path 'flatpak/package.json' \
-                ! -path 'flatpak/package-lock.json' \
-                ! -path 'flatpak/yarn.lock' \
-                ! -name 'generated-sources.json' \
-                ! -name 'prepared.json' \
-                ! -path 'flatpak/build/*' \
-                ! -path 'flatpak/repo/*' \
-                ! -path 'flatpak/test-repo/*' \
-                ! -path 'flatpak/dist/*' \
-                ! -name '*.log' \
-                ! -name '*.exit' \
-                -print0 |
-                sort -z |
-                xargs -0 sha256sum
+              jq -cn \
+                --arg app_id "$APP_ID" \
+                --arg upstream_tag "$tag" \
+                --arg electron "$target_electron" \
+                --arg electron_builder "$target_builder" \
+                --arg electron_fuses "$target_fuses" \
+                --arg runtime "$target_runtime" \
+                --arg base_app "$target_base" \
+                --arg node "$target_node" \
+                --argjson toolchain "$toolchain_inputs" \
+                '{format: "flatpak", app_id: $app_id, upstream_tag: $upstream_tag,
+                  electron: $electron, electron_builder: $electron_builder,
+                  electron_fuses: $electron_fuses, runtime: $runtime,
+                  base_app: $base_app, node: $node, toolchain: $toolchain}'
+              sha256sum "${fingerprint_files[@]}"
             } | sha256sum | cut -d' ' -f1
           )
 
