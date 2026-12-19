@@ -128,13 +128,14 @@ jobs:
           toolchain_sig() {
             local json
             if json="$(bash "$GITHUB_WORKSPACE/tools/detect-toolchain.sh" "$work/upstream" 2>/dev/null)"; then
-              printf '%s|node%s|%s|supported=%s' \
+              printf '%s|node%s|%s|pm%s|supported=%s' \
                 "$(jq -r '.package_manager' <<<"$json")" \
                 "$(jq -r '.node_major' <<<"$json")" \
                 "$(jq -r '.lockfile' <<<"$json")" \
+                "$(jq -r '.package_manager_version' <<<"$json" | cut -d. -f1)" \
                 "$(jq -r '.supported' <<<"$json")"
             else
-              printf 'unknown|node|unknown|supported=false'
+              printf 'unknown|node|unknown|pm|supported=false'
             fi
           }
 
@@ -184,7 +185,8 @@ jobs:
             patch_dev_status=drift
           fi
 
-          # Toolchain drift: signature is pm|node-major|lockfile. A dev/tag
+          # Toolchain drift: signature is pm|node-major|lockfile|pm-version.
+          # A dev/tag
           # mismatch is an early warning (the pipelines adapt to npm/Yarn
           # automatically, so only a signature change needs attention);
           # an unsupported toolchain on the tag fails closed in the builds.

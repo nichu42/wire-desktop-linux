@@ -44,6 +44,8 @@ on:
       - 'patches/**'
       - 'tools/resolve-deps.sh'
       - 'tools/detect-toolchain.sh'
+      - 'tools/resolve-toolchain.sh'
+      - 'tools/fingerprint-*.txt'
       - 'tools/flatpak-*'
       - 'tools/assert-flatpak.mjs'
       - 'tools/smoke-test-flatpak.sh'
@@ -56,8 +58,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: flatpak
-  cancel-in-progress: false
+  # Push canaries get their own group and may cancel superseded push
+  # runs; schedule/dispatch runs share one group and never cancel, so a
+  # publishing run can never be cut short by a newer trigger.
+  group: flatpak-${{ github.event_name == 'push' && 'push' || 'main' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   APP_ID: io.github.nichu42.wire-desktop-linux
@@ -99,6 +104,7 @@ jobs:
           ELECTRON_POLICY: ${{ inputs.electron || 'supported' }}
           BUILDER_POLICY: ${{ inputs.builder || 'latest' }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
           FORCE: ${{ inputs.force || 'false' }}
         run: |
           set -euo pipefail
@@ -139,43 +145,19 @@ jobs:
           # packaging files and runtime patches that end up in the bundle.
           # Gate-only scripts (assert/smoke/dependency-check), signing/repo
           # tooling and AppImage-only inputs deliberately do not change the
-          # fingerprint, so they cannot force a no-op rebuild. Keep the file
-          # list in sync with the inputs the build job consumes.
-          marker_dir="$(mktemp -d)"
-          cp "$tmp_pkg" "$marker_dir/package.json"
+          # fingerprint, so they cannot force a no-op rebuild. The file
+          # list lives in tools/fingerprint-flatpak.txt; add new packaging
+          # inputs there.
+          toolchain_inputs="$(bash tools/resolve-toolchain.sh "$tmp_pkg" "$tag" "$version")"
           rm -f "$tmp_pkg"
-          tree_paths="$(gh api "repos/wireapp/wire-desktop/git/trees/windows%2F${version}" \
-            --jq '.tree[].path')"
-          for f in .node-version .nvmrc; do
-            if grep -qx "$f" <<<"$tree_paths"; then
-              gh api "repos/wireapp/wire-desktop/contents/$f?ref=$tag" \
-                --jq '.content' | base64 -d > "$marker_dir/$f"
-            fi
-          done
-          for f in package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do
-            if grep -qx "$f" <<<"$tree_paths"; then
-              : > "$marker_dir/$f"
-            fi
-          done
-          toolchain="$(bash tools/detect-toolchain.sh "$marker_dir")"
-          rm -rf "$marker_dir"
-          toolchain_inputs="$(jq -c '{package_manager, package_manager_version,
-            node_version_file, node_version, lockfile, inferred}' <<<"$toolchain")"
 
-          fingerprint_files=(
-            patches/01-linux-runtime.patch
-            patches/02-flatpak-runtime.patch
-            flatpak/io.github.nichu42.wire-desktop-linux.yml.in
-            flatpak/io.github.nichu42.wire-desktop-linux.desktop
-            flatpak/io.github.nichu42.wire-desktop-linux.metainfo.xml
-            flatpak/electron-builder.config.cjs
-            flatpak/wire-desktop-flatpak.sh
-            tools/flatpak-prepare.sh
-            tools/flatpak-render-manifest.mjs
-            tools/stamp-config.mjs
-            tools/electron-builder.config.cjs
-            tools/after-pack.cjs
-          )
+          fingerprint_files=()
+          while IFS= read -r fingerprint_file; do
+            case "$fingerprint_file" in
+              '' | '#'*) continue ;;
+            esac
+            fingerprint_files+=("$fingerprint_file")
+          done < tools/fingerprint-flatpak.txt
           fingerprint=$(
             {
               jq -cn \
@@ -209,9 +191,10 @@ jobs:
             fi
           fi
 
-          # A no-publish dispatch is a canary: always build and test, even
-          # when the published repository already matches.
-          if [ "$INPUT_PUBLISH" = "false" ]; then
+          # A no-publish dispatch or a push is a canary: always build and
+          # test, even when the published repository already matches, so
+          # gate-only tooling changes are exercised on the merge.
+          if [ "$INPUT_PUBLISH" = "false" ] || [ "$EVENT_NAME" = "push" ]; then
             skip=false
           fi
 
@@ -290,7 +273,19 @@ jobs:
             python3-pip pipx desktop-file-utils
           flatpak remote-add --user --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
-          pipx install "git+https://github.com/flatpak/flatpak-builder-tools.git@9d86d336a39b9af38b86f114b6ce5820fe260f91#subdirectory=node"
+          # Retry: installing from git is transient-failure prone, and a
+          # failed clone must not cost a whole canary cycle.
+          for attempt in 1 2 3; do
+            if pipx install --force "git+https://github.com/flatpak/flatpak-builder-tools.git@9d86d336a39b9af38b86f114b6ce5820fe260f91#subdirectory=node"; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo "::error::pipx install of flatpak-node-generator failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "::warning::pipx install failed (attempt $attempt of 3); retrying in 10s"
+            sleep 10
+          done
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Host Node/npm only drives tools/flatpak-prepare.sh (lockfile update and
@@ -362,12 +357,22 @@ jobs:
       - name: Lint manifest and appstream
         run: |
           set -euo pipefail
-          flatpak install --user --noninteractive -y flathub org.flatpak.Builder
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
-            manifest "flatpak/$APP_ID.yml"
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
-            appstream "flatpak/build/files/share/metainfo/$APP_ID.metainfo.xml"
-          desktop-file-validate "flatpak/$APP_ID.desktop"
+          # Retry once: flatpak-builder-lint's appid-url check fetches
+          # github.com over the network and has failed on connection
+          # errors alone. Every fallible command returns explicitly
+          # because `set -e` is suspended inside a tested function.
+          run_lint() {
+            flatpak install --user --noninteractive -y flathub org.flatpak.Builder || return 1
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+              manifest "flatpak/$APP_ID.yml" || return 1
+            flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+              appstream "flatpak/build/files/share/metainfo/$APP_ID.metainfo.xml" || return 1
+            desktop-file-validate "flatpak/$APP_ID.desktop" || return 1
+          }
+          if ! run_lint; then
+            echo "::warning::Flatpak lint failed; retrying once."
+            run_lint
+          fi
 
       - name: Create build artifacts
         run: |
@@ -768,7 +773,7 @@ jobs:
   report-failure:
     name: Report Flatpak build failure
     needs: [resolve, build, publish]
-    if: failure() && github.event_name == 'schedule'
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'push')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -778,6 +783,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.resolve.outputs.tag || 'unknown' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      KIND: ${{ github.event_name == 'push' && 'Canary' || 'Scheduled' }}
     steps:
       - name: Open or update a deduplicated issue
         run: |
@@ -785,9 +791,13 @@ jobs:
           gh label create flatpak-failure \
             --color B60205 \
             --description "Scheduled Flatpak build failure" >/dev/null 2>&1 || true
-          title="Flatpak build failure: $TAG"
+          if [ "$KIND" = "Canary" ]; then
+            title="Canary Flatpak build failure: $TAG"
+          else
+            title="Flatpak build failure: $TAG"
+          fi
           body=$(cat <<EOF
-          The scheduled Flatpak build failed.
+          The $KIND Flatpak build failed.
 
           - Run: $RUN_URL
           - Upstream tag: $TAG

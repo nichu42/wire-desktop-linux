@@ -1,0 +1,12 @@
+# Inputs that shape the AppImage artifact, hashed into the semantic
+# fingerprint by the resolve job in .github/workflows/build-linux.yml.
+# Add a path here whenever a packaging input changes what ships.
+# Gate-only scripts (assert/smoke/release-notes), Flatpak-only inputs and
+# patches/02 deliberately stay out so they cannot force a no-op -rN rebuild.
+patches/01-linux-runtime.patch
+tools/stamp-config.mjs
+tools/electron-builder.config.cjs
+tools/after-pack.cjs
+tools/embed-updateinfo.mjs
+resources/io.github.nichu42.WireDesktop.metainfo.xml
+resources/apparmor.profile
