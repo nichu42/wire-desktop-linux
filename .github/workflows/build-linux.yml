@@ -668,9 +668,30 @@ jobs:
         run: |
           set -euo pipefail
           gh release delete "$RELEASE_TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
+
+          # Previous published release: its build-info drives the
+          # Electron/toolchain delta and same-upstream detection in the
+          # release notes, and the compare API lists this repo's own
+          # packaging commits since it. Best-effort throughout: notes
+          # must never block a release that passed the full gate.
+          prev_release=$(gh release list --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft | not)][0].tagName // empty')
+          prev_info_dir=$(mktemp -d)
+          packaging_log=$(mktemp)
+          if [ -n "$prev_release" ]; then
+            gh release download "$prev_release" --pattern build-info.json \
+              --dir "$prev_info_dir" >/dev/null 2>&1 || true
+            gh api "repos/$GH_REPO/compare/$prev_release...$GITHUB_SHA" 2>/dev/null \
+              | jq -r --arg owner "${GH_REPO%%/*}" '[.commits[] | select(.parents | length == 1) | select(.author.login == $owner)] | .[] | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"' \
+              > "$packaging_log" 2>/dev/null || rm -f "$packaging_log"
+          fi
+
           BUILD_INFO=artifacts/build-info.json \
             CHANGELOG_FILE=artifacts/changelog.txt \
             REPO="$GH_REPO" \
+            PREVIOUS_BUILD_INFO="$prev_info_dir/build-info.json" \
+            PREVIOUS_RELEASE_TAG="$prev_release" \
+            PACKAGING_LOG="$packaging_log" \
             bash tools/release-notes.sh > notes.md
 
           extra_assets=()
