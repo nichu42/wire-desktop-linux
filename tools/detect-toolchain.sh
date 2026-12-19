@@ -18,9 +18,12 @@
 #                           package manager was inferred from the lockfile
 #   lockfile                expected lockfile basename for the package manager
 #   supported               true when the pipelines can build this toolchain
-#                           as-is (npm or Yarn Berry, known Node file present,
-#                           matching lockfile present, test/build:prepare
-#                           scripts present)
+#                           as-is (npm, or Yarn Berry with a packageManager
+#                           pin -- on Node >= 25 also a committed
+#                           .yarn/releases/yarn-<pin>.cjs, since corepack is
+#                           gone there -- known Node file present, matching
+#                           lockfile present, test/build:prepare scripts
+#                           present)
 #   reason                  why supported is false ("" when supported)
 #
 # Exit status is 0 whenever a JSON object was printed (callers branch on
@@ -112,9 +115,25 @@ case "$package_manager" in
     case "$yarn_major" in
       "" | *[!0-9]*) yarn_major="" ;;
     esac
-    if [ -n "$yarn_major" ] && [ "$yarn_major" -lt 2 ]; then
+    if [ -z "$package_manager_version" ]; then
+      # Both pipelines need the exact Berry release: the AppImage shims
+      # .yarn/releases/yarn-<pin>.cjs on corepack-less Node, Flatpak
+      # always runs that file. An unpinned Yarn (inferred from yarn.lock
+      # alone) cannot be supported honestly.
+      supported=false
+      reason="Yarn without a packageManager version pin is not handled automatically; the pipelines need the exact Berry release"
+    elif [ -n "$yarn_major" ] && [ "$yarn_major" -lt 2 ]; then
       supported=false
       reason="Yarn Classic (${package_manager_version}) is not supported; only npm and Yarn Berry are handled automatically"
+    elif [ -n "$node_major" ] && [ "$node_major" -ge 25 ]; then
+      # Corepack was removed in Node 25, so Berry can only come from the
+      # release upstream commits. Without it the pipelines fail closed
+      # later (AppImage override step / flatpak-prepare); say so here so
+      # upstream-health can warn while this is still only on dev.
+      if [ ! -f "$dir/.yarn/releases/yarn-${package_manager_version}.cjs" ]; then
+        supported=false
+        reason="Yarn Berry on Node ${node_major} is not supported without a committed .yarn/releases/yarn-${package_manager_version}.cjs (corepack was removed in Node 25)"
+      fi
     fi
     ;;
   *)

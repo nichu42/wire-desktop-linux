@@ -50,7 +50,10 @@ Flatpak repository.
    at build time via `tools/detect-toolchain.sh` (Node version file,
    package manager, lockfile) and adapt between npm (upstream >= 3.47:
    Node 26, `.nvmrc`) and Yarn Berry (<= 3.46: Node 22, `.node-version`)
-   automatically; unknown toolchains fail closed and `upstream-health`
+   automatically (Yarn requires a `packageManager` pin, and on Node >= 25
+   also a committed `.yarn/releases/yarn-<pin>.cjs`, since corepack is gone
+   there; `tools/test-detect-toolchain.sh` fixtures run in Lint to lock
+   this in); unknown toolchains fail closed and `upstream-health`
    files a `toolchain-drift` early-warning issue. Never hardcode one
    toolchain again — extend detection instead.
 7. Keep `@electron/fuses` at upstream's `1.8.x`. The 2.x `exports` map breaks
@@ -107,6 +110,9 @@ Flatpak repository.
 | `flatpak/` | Manifest template, desktop entry, metainfo, zypak wrapper, Flatpak electron-builder config |
 | `tools/resolve-deps.sh` | Resolves Electron, `electron-builder` and `@electron/fuses` policy versions |
 | `tools/detect-toolchain.sh` | Detects upstream Node/package-manager/lockfile toolchain; pipelines adapt or fail closed |
+| `tools/resolve-toolchain.sh` | Resolves the detected-toolchain fingerprint fragment from a tag without a full checkout (used by both resolve jobs) |
+| `tools/test-detect-toolchain.sh` | Detector fixture tests, run in Lint |
+| `tools/fingerprint-appimage.txt` / `tools/fingerprint-flatpak.txt` | Semantic-fingerprint input lists per format; add new packaging inputs here |
 | `tools/flatpak-resolve.sh` | Resolves the newest compatible Flathub runtime and active LTS Node SDK extension |
 | `tools/flatpak-prepare.sh` | Resolves the tag/deps/config, updates lockfile, generates offline sources, renders manifest |
 | `tools/flatpak-render-manifest.mjs` | Fills the Flatpak manifest template |
@@ -129,15 +135,17 @@ Flatpak repository.
 | `.github/workflows/flatpak.yml` | Flatpak resolve → build/test → sign → Pages |
 | `.github/workflows/runner-freshness.yml` | Weekly runner migration check + canary |
 | `.github/workflows/upstream-health.yml` | Daily patch-applicability, toolchain-drift + missing-release check, files `patch-drift` / `toolchain-drift` / `release-missing` issues |
-| `.github/workflows/lint.yml` | actionlint, zizmor, shellcheck, node --check |
+| `.github/workflows/lint.yml` | actionlint, zizmor, shellcheck, detector fixtures, node --check |
 | `.github/workflows/scorecard.yml` | OpenSSF Scorecard |
 | `.github/workflows/keepalive.yml` | Monthly commit against the 60-day schedule disable |
 | `.github/dependabot.yml` | GitHub Actions updates |
 
 ## CI
 
-`build-linux.yml` triggers every 6 hours (`05:17, 11:17, 17:17, 23:17 UTC`) and on
-`workflow_dispatch` with inputs:
+`build-linux.yml` triggers every 6 hours (`05:17, 11:17, 17:17, 23:17 UTC`), on
+pushes to `linux` touching packaging inputs (`patches/**`, `tools/**`,
+`resources/**`, `NOTICE`, the workflow itself), and on `workflow_dispatch`
+with inputs:
 
 - `tag` — upstream tag; empty means latest `windows/*`.
 - `electron` — `supported` (default), `latest`, `upstream`.
@@ -148,8 +156,10 @@ Flatpak repository.
   even when a release already exists.
 
 Jobs: `resolve` → `build` → `smoke-2204` → `publish`, plus `report-failure` and
-`report-success`. A canary (`publish=false`) runs the full gate but creates no
-release; a failure creates a `Canary build failure` issue.
+`report-success`. A canary (`publish=false` dispatch, or a push) runs the full
+gate but creates no release and never skips, even when the fingerprint matches
+the published release; a failure creates a `Canary build failure` issue. Only
+scheduled runs and publishing dispatches can publish.
 
 `flatpak.yml` triggers every 6 hours (`00:37, 06:37, 12:37, 18:37 UTC`), on `workflow_dispatch`
 (`tag`, `electron`, `builder`, `force`, `publish`, `runner`) and pushes to the Flatpak files. Jobs:
@@ -162,14 +172,17 @@ matching GitHub release). The scheduled/dispatched `dependency-check`
 job reports Electron, Freedesktop runtime, BaseApp and Node SDK support and
 opens or closes a `flatpak-dependency` issue; it never gates the build.
 A skipped resolve means the published tag, Electron version and fingerprint are
-current. Push runs do not publish; a scheduled failure opens a `flatpak-failure`
-issue and a successful scheduled run closes it.
+current. Push runs are canaries: they always build and test (never skip, never
+publish), so gate-only tooling changes are exercised on the merge; a scheduled
+failure opens a `flatpak-failure` issue, a push failure opens it as a canary,
+and a successful scheduled run closes it.
 
 Both pipelines skip a scheduled rebuild only when the *semantic fingerprint*
 matches the published build: upstream tag, resolved Electron/builder/fuses
 (plus Flatpak runtime/BaseApp/Node), the detected toolchain output, and hashes
-of the files that shape that format's artifact (curated per workflow; keep the
-lists in sync when adding packaging inputs). Tooling that does not shape the
+of the files that shape that format's artifact (lists live in
+`tools/fingerprint-appimage.txt` / `tools/fingerprint-flatpak.txt`; add new
+packaging inputs there when adding them). Tooling that does not shape the
 artifact — gate-only scripts (`assert-*`, smoke tests, release notes), the
 other format's inputs, and resolver/detector source whose resolved output is
 unchanged — deliberately does not change the fingerprint, so it cannot force a

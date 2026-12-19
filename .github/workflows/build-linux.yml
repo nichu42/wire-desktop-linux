@@ -3,6 +3,19 @@ name: Build Linux AppImage
 on:
   schedule:
     - cron: '17 5,11,17,23 * * *'
+  # Push runs are canaries: full build + smoke test, never publish (see
+  # resolve/publish guards below). They exercise packaging and gate-only
+  # tooling that the semantic fingerprint deliberately ignores, so a
+  # broken assert/smoke change is caught on the merge, not at the next
+  # real release build.
+  push:
+    branches: [linux]
+    paths:
+      - 'patches/**'
+      - 'tools/**'
+      - 'resources/**'
+      - 'NOTICE'
+      - '.github/workflows/build-linux.yml'
   workflow_dispatch:
     inputs:
       tag:
@@ -43,8 +56,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-linux
-  cancel-in-progress: false
+  # Push canaries get their own group and may cancel superseded push
+  # runs; schedule/dispatch runs share one group and never cancel, so a
+  # publishing run can never be cut short by a newer trigger.
+  group: build-linux-${{ github.event_name == 'push' && 'push' || 'main' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   resolve:
@@ -82,6 +98,7 @@ jobs:
           BUILDER_POLICY: ${{ inputs.builder || 'latest' }}
           FORCE: ${{ inputs.force || 'false' }}
           PUBLISH_INPUT: ${{ inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
 
@@ -118,38 +135,18 @@ jobs:
           # files and runtime patch that end up in the artifact. Gate-only
           # scripts (assert/smoke/release-notes), Flatpak-only inputs and
           # patches/02 deliberately do not change the fingerprint, so they
-          # cannot force a no-op -rN rebuild. Keep the file list in sync with
-          # the inputs the build job copies into the artifact.
-          marker_dir="$(mktemp -d)"
-          cp "$tmp_pkg" "$marker_dir/package.json"
+          # cannot force a no-op -rN rebuild. The file list lives in
+          # tools/fingerprint-appimage.txt; add new packaging inputs there.
+          toolchain_inputs="$(bash tools/resolve-toolchain.sh "$tmp_pkg" "$tag" "$version")"
           rm -f "$tmp_pkg"
-          tree_paths="$(gh api "repos/wireapp/wire-desktop/git/trees/windows%2F${version}" \
-            --jq '.tree[].path')"
-          for f in .node-version .nvmrc; do
-            if grep -qx "$f" <<<"$tree_paths"; then
-              gh api "repos/wireapp/wire-desktop/contents/$f?ref=$tag" \
-                --jq '.content' | base64 -d > "$marker_dir/$f"
-            fi
-          done
-          for f in package-lock.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do
-            if grep -qx "$f" <<<"$tree_paths"; then
-              : > "$marker_dir/$f"
-            fi
-          done
-          toolchain="$(bash tools/detect-toolchain.sh "$marker_dir")"
-          rm -rf "$marker_dir"
-          toolchain_inputs="$(jq -c '{package_manager, package_manager_version,
-            node_version_file, node_version, lockfile, inferred}' <<<"$toolchain")"
 
-          fingerprint_files=(
-            patches/01-linux-runtime.patch
-            tools/stamp-config.mjs
-            tools/electron-builder.config.cjs
-            tools/after-pack.cjs
-            tools/embed-updateinfo.mjs
-            resources/io.github.nichu42.WireDesktop.metainfo.xml
-            resources/apparmor.profile
-          )
+          fingerprint_files=()
+          while IFS= read -r fingerprint_file; do
+            case "$fingerprint_file" in
+              '' | '#'*) continue ;;
+            esac
+            fingerprint_files+=("$fingerprint_file")
+          done < tools/fingerprint-appimage.txt
           fingerprint=$(
             {
               jq -cn \
@@ -192,8 +189,10 @@ jobs:
               revision=$((previous_revision + 1))
             fi
           fi
-          if [ "$PUBLISH_INPUT" = "false" ]; then
-            # Canary run: never skip and never publish.
+          if [ "$PUBLISH_INPUT" = "false" ] || [ "$EVENT_NAME" = "push" ]; then
+            # Canary run (no-publish dispatch or push): never skip and
+            # never publish, so gate-only tooling changes are exercised
+            # even when the fingerprint matches the published release.
             skip=false
           fi
           release_tag="v${version}"
@@ -328,51 +327,62 @@ jobs:
         run: |
           set -euo pipefail
           cd src
-          case "$PACKAGE_MANAGER" in
-            npm)
-              npm pkg set "devDependencies.electron=$ELECTRON" \
-                "devDependencies.electron-builder=$BUILDER" \
-                "devDependencies.@electron/fuses=$FUSES"
-              npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-              npm ci --no-audit --no-fund
-              ;;
-            yarn)
-              yarn_spec="yarn@${PACKAGE_MANAGER_VERSION:-berry}"
-              if command -v corepack >/dev/null 2>&1; then
-                corepack enable
-                corepack prepare "$yarn_spec" --activate
-              fi
-              if ! command -v yarn >/dev/null 2>&1 && [ -f ".yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs" ]; then
-                # Corepack is gone in Node >= 25; Berry projects commit
-                # their Yarn release, so shim `yarn` to it (cwd-local).
-                mkdir -p "$RUNNER_TEMP/yarn-bin/bin"
-                printf '#!/bin/sh\nexec node "$PWD/.yarn/releases/yarn-%s.cjs" "$@"\n' \
-                  "$PACKAGE_MANAGER_VERSION" > "$RUNNER_TEMP/yarn-bin/bin/yarn"
-                chmod +x "$RUNNER_TEMP/yarn-bin/bin/yarn"
-                echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH"
-                export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
-              fi
-              if ! command -v yarn >/dev/null 2>&1; then
-                # No corepack and no committed Yarn release: fail closed
-                # rather than ad-hoc installing a package manager (zizmor
-                # adhoc-packages); upstream-health flags this as drift.
-                echo "::error::No yarn available: corepack missing and no committed .yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs in upstream" >&2
-                exit 1
-              fi
-              yarn up "electron@$ELECTRON" "electron-builder@$BUILDER" "@electron/fuses@$FUSES"
-              yarn install --immutable
-              ;;
-            *)
-              echo "::error::Unsupported package manager: $PACKAGE_MANAGER" >&2
-              exit 1
-              ;;
-          esac
-          installed=$(node -p "require('./node_modules/electron/package.json').version")
-          if [ "$installed" != "$ELECTRON" ]; then
-            echo "Installed Electron $installed, expected $ELECTRON" >&2
-            exit 1
+          # Retry once: both managers run upstream's postinstall here,
+          # which clones a config repo over the network — a transient
+          # clone/registry failure must not cost a whole canary cycle.
+          # Every fallible command returns explicitly because `set -e`
+          # is suspended inside a function called in a condition.
+          run_override() {
+            case "$PACKAGE_MANAGER" in
+              npm)
+                npm pkg set "devDependencies.electron=$ELECTRON" \
+                  "devDependencies.electron-builder=$BUILDER" \
+                  "devDependencies.@electron/fuses=$FUSES" || return 1
+                npm install --package-lock-only --ignore-scripts --no-audit --no-fund || return 1
+                npm ci --no-audit --no-fund || return 1
+                ;;
+              yarn)
+                yarn_spec="yarn@${PACKAGE_MANAGER_VERSION:-berry}"
+                if command -v corepack >/dev/null 2>&1; then
+                  corepack enable || return 1
+                  corepack prepare "$yarn_spec" --activate || return 1
+                fi
+                if ! command -v yarn >/dev/null 2>&1 && [ -f ".yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs" ]; then
+                  # Corepack is gone in Node >= 25; Berry projects commit
+                  # their Yarn release, so shim `yarn` to it (cwd-local).
+                  mkdir -p "$RUNNER_TEMP/yarn-bin/bin" || return 1
+                  printf '#!/bin/sh\nexec node "$PWD/.yarn/releases/yarn-%s.cjs" "$@"\n' \
+                    "$PACKAGE_MANAGER_VERSION" > "$RUNNER_TEMP/yarn-bin/bin/yarn" || return 1
+                  chmod +x "$RUNNER_TEMP/yarn-bin/bin/yarn" || return 1
+                  echo "$RUNNER_TEMP/yarn-bin/bin" >> "$GITHUB_PATH" || return 1
+                  export PATH="$RUNNER_TEMP/yarn-bin/bin:$PATH"
+                fi
+                if ! command -v yarn >/dev/null 2>&1; then
+                  # No corepack and no committed Yarn release: fail closed
+                  # rather than ad-hoc installing a package manager (zizmor
+                  # adhoc-packages); upstream-health flags this as drift.
+                  echo "::error::No yarn available: corepack missing and no committed .yarn/releases/yarn-${PACKAGE_MANAGER_VERSION}.cjs in upstream" >&2
+                  return 1
+                fi
+                yarn up "electron@$ELECTRON" "electron-builder@$BUILDER" "@electron/fuses@$FUSES" || return 1
+                yarn install --immutable || return 1
+                ;;
+              *)
+                echo "::error::Unsupported package manager: $PACKAGE_MANAGER" >&2
+                return 1
+                ;;
+            esac
+            installed=$(node -p "require('./node_modules/electron/package.json').version") || return 1
+            if [ "$installed" != "$ELECTRON" ]; then
+              echo "Installed Electron $installed, expected $ELECTRON" >&2
+              return 1
+            fi
+            echo "electron=$installed" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! run_override; then
+            echo "::warning::Dependency override/install failed; retrying once (upstream postinstall clones and registry fetches are transient-failure prone)."
+            run_override
           fi
-          echo "electron=$installed" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Copy build tooling and desktop resources
         run: |
@@ -388,6 +398,7 @@ jobs:
         run: |
           shellcheck install.sh tools/release-notes.sh tools/smoke-test.sh \
             tools/resolve-deps.sh tools/detect-toolchain.sh \
+            tools/resolve-toolchain.sh tools/test-detect-toolchain.sh \
             tools/flatpak-resolve.sh tools/flatpak-prepare.sh tools/flatpak-repo.sh \
             tools/flatpak-keygen.sh tools/flatpak-dependencies.sh \
             tools/smoke-test-flatpak.sh flatpak/wire-desktop-flatpak.sh
@@ -626,7 +637,7 @@ jobs:
   publish:
     name: Publish release
     needs: [resolve, build, smoke-2204]
-    if: ${{ needs.resolve.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish != false) }}
+    if: ${{ needs.resolve.outputs.skip != 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish != false)) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -727,7 +738,7 @@ jobs:
   report-failure:
     name: Report build failure
     needs: [resolve, build, smoke-2204, publish]
-    if: ${{ failure() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish == false)) }}
+    if: ${{ failure() && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == false)) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -741,7 +752,7 @@ jobs:
       SMOKE_RESULT: ${{ needs.smoke-2204.result }}
       PUBLISH_RESULT: ${{ needs.publish.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      KIND: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == false) && 'Canary' || 'Scheduled' }}
+      KIND: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == false)) && 'Canary' || 'Scheduled' }}
     steps:
       - name: Open or update a deduplicated failure issue
         run: |

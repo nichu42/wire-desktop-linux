@@ -1,0 +1,18 @@
+# Inputs that shape the Flatpak bundle, hashed into the semantic
+# fingerprint by the resolve job in .github/workflows/flatpak.yml.
+# Add a path here whenever a packaging input changes what ships.
+# Gate-only scripts (assert/smoke/dependency-check), signing/repo tooling
+# and AppImage-only inputs deliberately stay out so they cannot force a
+# no-op rebuild.
+patches/01-linux-runtime.patch
+patches/02-flatpak-runtime.patch
+flatpak/io.github.nichu42.wire-desktop-linux.yml.in
+flatpak/io.github.nichu42.wire-desktop-linux.desktop
+flatpak/io.github.nichu42.wire-desktop-linux.metainfo.xml
+flatpak/electron-builder.config.cjs
+flatpak/wire-desktop-flatpak.sh
+tools/flatpak-prepare.sh
+tools/flatpak-render-manifest.mjs
+tools/stamp-config.mjs
+tools/electron-builder.config.cjs
+tools/after-pack.cjs
