@@ -129,7 +129,7 @@ Flatpak repository.
 | `tools/assert-artifact.mjs` | Asserts asar config, fuses, desktop, update info, zsync, size |
 | `tools/smoke-test.sh` | Direct-launch runtime smoke test (Xvfb) |
 | `tools/embed-updateinfo.mjs` | Writes Gear Lever update info into `.upd_info` in place |
-| `tools/release-notes.sh` | Release notes from `build-info.json` + changelog |
+| `tools/release-notes.sh` | Release notes: previous-release delta (Electron/toolchain, packaging commits) + platform-filtered upstream changelog |
 | `resources/` | AppStream metainfo + AppArmor profile |
 | `.github/workflows/build-linux.yml` | Resolve → build → 22.04 smoke → publish |
 | `.github/workflows/flatpak.yml` | Flatpak resolve → build/test → sign → Pages |
