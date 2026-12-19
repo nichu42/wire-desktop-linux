@@ -165,6 +165,18 @@ A skipped resolve means the published tag, Electron version and fingerprint are
 current. Push runs do not publish; a scheduled failure opens a `flatpak-failure`
 issue and a successful scheduled run closes it.
 
+Both pipelines skip a scheduled rebuild only when the *semantic fingerprint*
+matches the published build: upstream tag, resolved Electron/builder/fuses
+(plus Flatpak runtime/BaseApp/Node), the detected toolchain output, and hashes
+of the files that shape that format's artifact (curated per workflow; keep the
+lists in sync when adding packaging inputs). Tooling that does not shape the
+artifact — gate-only scripts (`assert-*`, smoke tests, release notes), the
+other format's inputs, and resolver/detector source whose resolved output is
+unchanged — deliberately does not change the fingerprint, so it cannot force a
+no-op `-rN` release. The raw lockfile hash is recorded in `build-info.json` but
+is not a fingerprint input (lockfile regeneration is not byte-stable).
+`force=true` remains the escape hatch.
+
 Runner pins:
 
 - artifact `resolve`/`build`: `ubuntu-26.04` (green canary);
@@ -222,7 +234,7 @@ gh issue list --repo nichu42/wire-desktop-linux --label release-missing
 
 - App version = upstream tag suffix (`3.46.5382`).
 - Tags: `v<version>` for the first build, `v<version>-rN` for rebuilds caused
-  by Electron/tooling/fingerprint changes.
+  by Electron or fingerprint (effective-input) changes.
 - Assets: AppImage, `.zsync`, `wire-desktop.png`,
   `wire-desktop.metainfo.xml`, `apparmor.profile`, `SHA256SUMS`,
   `build-info.json`, plus `Wire-<version>-x86_64.flatpak` and
