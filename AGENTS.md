@@ -137,7 +137,7 @@ Flatpak repository.
 | `.github/workflows/upstream-health.yml` | Daily patch-applicability, toolchain-drift + missing-release check, files `patch-drift` / `toolchain-drift` / `release-missing` issues |
 | `.github/workflows/lint.yml` | actionlint, zizmor, shellcheck, detector fixtures, node --check |
 | `.github/workflows/scorecard.yml` | OpenSSF Scorecard |
-| `.github/workflows/keepalive.yml` | Monthly commit against the 60-day schedule disable |
+| `.github/workflows/keepalive.yml` | Monthly heartbeat commit (App bypass token) against the 60-day schedule disable |
 | `.github/dependabot.yml` | GitHub Actions updates |
 
 ## CI
@@ -418,10 +418,18 @@ workflows `build-linux`, `flatpak`, `lint`, `scorecard`, `keepalive`,
 `runner-freshness`, `upstream-health` enabled; upstream workflows removed from `linux`. Issues
 enabled; private vulnerability reporting, secret scanning and push protection
 enabled. GitHub Pages uses GitHub Actions as the source; the Flatpak site is
-`https://nichu42.github.io/wire-desktop-linux/flatpak/`. The automatic
-`GITHUB_TOKEN` is used for normal operations. The Flatpak publish job
-additionally uses `FLATPAK_GPG_PRIVATE_KEY` and `FLATPAK_GPG_KEY_ID`; no
-personal access tokens are used.
+`https://nichu42.github.io/wire-desktop-linux/flatpak/`. `linux` is protected
+by rulesets `linux-1` (no deletion or force-push, no bypass actors) and
+`linux-2` (PR + 1 approval, dismiss stale reviews, conversation resolution;
+bypass actors: repo admins and the `nichu42-auto-update` GitHub App); classic
+branch protection was removed because overlapping rules are stricter-wins and
+would block the App. The automatic `GITHUB_TOKEN` is used for normal
+operations. The Flatpak publish job additionally uses
+`FLATPAK_GPG_PRIVATE_KEY` and `FLATPAK_GPG_KEY_ID`. The keepalive job alone
+mints a scoped token from the central `nichu42-auto-update` App (`APP_ID`
+variable, `APP_PRIVATE_KEY` secret, Contents: write only) because
+`GITHUB_TOKEN` cannot bypass branch rules; no other job may use that secret.
+No personal access tokens are used.
 
 Scorecard publishes SARIF to the code-scanning page. Those alerts are
 repository-health checks, not a scan of upstream source. The by-design ones
